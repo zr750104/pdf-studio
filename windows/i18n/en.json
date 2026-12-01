@@ -654,7 +654,16 @@
   "黒：共通の線": "Black: lines in both",
   "{p}：{s}": "{p}: {s}",
   "位置を合わせ、違いを調べ、色分けした画像を作っています": "Aligning, finding differences, and creating the color-coded image",
-  "{n} ページは画像で重ねました（スキャン画像、画層や注釈のある図面など。拡大すると粗く見えます）": "Page(s) overlaid as images: {n} (scanned images, drawings with layers or annotations, etc. They look coarse when zoomed in.)"
+  "{n} ページは画像で重ねました（スキャン画像、画層や注釈のある図面など。拡大すると粗く見えます）": "Page(s) overlaid as images: {n} (scanned images, drawings with layers or annotations, etc. They look coarse when zoomed in.)",
+  "スクリーンショット": "Screenshot",
+  "画像にしたい範囲をドラッグすると、注釈も含めてクリップボードにコピーします。解像度は書式バーで固定できます。": "Drag over the area you want as an image. It is copied to the clipboard, including annotations. You can fix the resolution in the format bar.",
+  "スクリーンショットを作っています…": "Creating screenshot…",
+  "クリップボードにコピーできませんでした": "Could not copy to the clipboard",
+  "スクリーンショットを作れませんでした": "Could not create the screenshot",
+  "解像度を固定": "Fixed resolution",
+  "解像度": "Resolution",
+  "（固定しないときは画面の表示のまま）": "(when not fixed: as shown on screen)",
+  "固定しないときは、画面に見えている細かさのまま画像にします": "When not fixed, the image has the same detail as shown on screen"
  },
  "patterns": [
   [
@@ -896,6 +905,14 @@
   [
    "^ほか (\\d+) 件$",
    "and $1 more"
+  ],
+  [
+   "^画像をコピーしました（(\\d+) × (\\d+) 画素、(\\d+) dpi）$",
+   "Image copied ($1 × $2 pixels, $3 dpi)"
+  ],
+  [
+   "^画像が大きすぎるため、解像度を (\\d+) dpi に下げてコピーしました$",
+   "The image was too large, so it was copied at $1 dpi"
   ]
  ]
 }

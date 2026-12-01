@@ -40,6 +40,15 @@ Adobe Acrobat Pro の主要機能を備えた Windows 用 PDF エディタです
 
 新しい版の公開（開発者向け）: `package.json` の version を上げ、`release-notes.md` を書いてから `scripts/release.sh` を実行します（事前に `gh auth login`）。
 
+## 1.6.0 の変更点
+
+- スクリーンショットの道具（viewer.js TOOLS.snapshot、DRAG_TOOLS、snapshot-request → features.js snapshot）。範囲を表示の座標に直してページ内に収め、下地は画面と同じ描き方（スキャンだけのページは scanpages の renderScan に範囲を渡す。ほかは pdf.js に transform をずらして範囲だけ描く）。PDF Studio の注釈は doc.js objectsOnlyPage（注釈だけを焼き込んだ 1 ページの PDF。文書全体は保存し直さない）を透明な背景で重ねる。コピーは main.js copy-image（clipboard.writeImage、読み返した大きさを返す）
+- 解像度：固定（72/96/150/200/300/600 dpi、localStorage snapshotRes、撮るたびに読む）か、画面の倍率 × devicePixelRatio。6,400 万画素を超えるときは下げて知らせる。書式バーの kinds 'snap'
+- 自動テストではクリップボードの中身を取っておき、終了前（app.exit の直前）に戻す
+- 保存時の焼き込み処理を doc.js drawObjectOnPage に分けた（buildOutput と objectsOnlyPage で共用）
+- ハイライトは注釈だけの画像に描いてから multiply で重ねる（画面と同じ。pdf.js は透明な背景だと Multiply の相手がない）。回転したスキャンも範囲を画像の画素に戻して renderScan＋drawScan。フォームに入力したページは保存結果（焼き込み）から描く。一辺 32,000 画素の上限。道具は perm 'copy'
+- フォームの外観の作り直しの修正（buildOutput）：saveLib→load で pdf-lib の変更の印（form.dirtyFields）が消え、入力した欄の外観（AP）が古いまま保存・印刷・書き出しされていた。lib の dirtyFields を読み直した文書に markFieldAsDirty で付け直す
+
 ## 1.5.32 の変更点
 
 - 距離の測定の数値を、手のひら・測定ツールでもつかんで動かせる（viewer.js LABEL_TOOLS、onPointerDown の先頭で判定。周長・面積の入力中と縮尺合わせの途中は除く。styles.css で .mlabel だけ pointer-events を戻す）。選択ツール以外で動かしたときは、終わったら選択を外す（矢印キー・Delete が測定に効かないように）。手のひらの画面移動は stopPropagation してページ側と二重に始めない

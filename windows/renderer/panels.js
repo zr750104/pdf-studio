@@ -8,6 +8,7 @@ import { $, $$, el, toast, promptText, confirmBox } from './util.js';
 import { ICONS } from './icons.js';
 import { t } from './i18n.js';
 import { scanInfo, scanAvailable, renderScan, drawScan, scanTarget } from './scanpages.js';
+import { SNAPSHOT_DPIS, snapshotPrefs, setSnapshotPrefs } from './features.js';
 
 const icon = (name, cls = '') => el('span', { class: `icon ${cls}`, html: ICONS[name] || '' });
 
@@ -731,6 +732,9 @@ export function initInspector() {
   const angle = el('input', { type: 'number', min: -360, max: 360, step: 1, style: 'width:60px', title: '時計回りの角度' });
   const measure = el('span', { class: 'fb-measure', id: 'fb-measure' });
   const group = (kinds, ...c) => el('div', { class: 'fb-item', 'data-kinds': kinds }, ...c);
+  // スクリーンショット：解像度を固定するか、固定するときの解像度
+  const snapFixed = el('input', { type: 'checkbox', id: 'fb-snap-fixed' });
+  const snapDpi = el('select', { id: 'fb-snap-dpi' }, ...SNAPSHOT_DPIS.map((d) => el('option', { value: d }, String(d))));
 
   overflowBar($('#formatbar'), { menuClass: 'ovf-format' });
   // 選択中の注釈の操作は、狭い幅で「»」に隠れにくいよう書式より前に置く
@@ -750,8 +754,13 @@ export function initInspector() {
     item('fill', '塗り', fill, el('label', { class: 'check' }, noFill, ' なし')), fsep('hl'),
     item('hl', 'ハイライト', hl), fsep('text'),
     item('text', '文字サイズ', fontSize, ' pt'), item('text', '文字色', fontColor), item('text', '太字', bold), fsep('opacity'),
-    item('opacity', '不透明度', opacity)
+    item('opacity', '不透明度', opacity),
+    fsep('snap'), item('snap', '解像度を固定', snapFixed), item('snap', '解像度', snapDpi, ' dpi'),
+    el('span', { class: 'fb-label muted', 'data-kinds': 'snap', title: '固定しないときは、画面に見えている細かさのまま画像にします' }, '（固定しないときは画面の表示のまま）')
   );
+  const showSnap = () => { const p = snapshotPrefs(); snapFixed.checked = p.fixed; snapDpi.value = String(p.dpi); snapDpi.disabled = !p.fixed; };
+  snapFixed.addEventListener('change', () => { setSnapshotPrefs({ fixed: snapFixed.checked }); showSnap(); });
+  snapDpi.addEventListener('change', () => { setSnapshotPrefs({ dpi: +snapDpi.value }); showSnap(); });
 
   const apply = (fn) => { const sel = selectedObject(); if (sel && can('annotate')) updateObject(sel.obj.id, fn); };
   color.addEventListener('input', () => { s.color = color.value; });
@@ -787,6 +796,7 @@ export function initInspector() {
       if (canRotate(sel.obj)) kinds.add('rot');
       if (sel.obj.type === 'measure') kinds.add('meas');
     }
+    if (view.tool === 'snapshot') showSnap();
     const title = $('#fb-title');
     title.textContent = sel ? `${kindName(sel.obj)}（${sel.page + 1} ページ）` : t.label;
     title.title = sel ? '' : t.hint;
@@ -823,12 +833,12 @@ export function initInspector() {
 const KINDS_BY_TYPE = {
   ink: 'line opacity', rect: 'line fill opacity', ellipse: 'line fill opacity', line: 'line opacity', arrow: 'line opacity',
   underline: 'line opacity', strike: 'line opacity', highlight: 'hl', text: 'text fill opacity', edit: 'text', image: 'opacity',
-  measure: 'line opacity', area: 'line fill opacity', note: 'line'
+  measure: 'line opacity', area: 'line fill opacity', note: 'line', snap: 'snap'
 };
 const KINDS_BY_TOOL = {
   ink: 'ink', rect: 'rect', ellipse: 'ellipse', line: 'line', arrow: 'arrow', underline: 'underline', strike: 'strike', highlight: 'highlight',
   text: 'text', edit: 'edit', image: 'image', stamp: 'image', signature: 'image', note: 'note',
-  measureDist: 'measure', measurePerim: 'measure', measureArea: 'area'
+  measureDist: 'measure', measurePerim: 'measure', measureArea: 'area', snapshot: 'snap'
 };
 function formatKinds(obj, tool) {
   const key = obj ? (obj.type === 'measure' && obj.kind === 'area' ? 'area' : obj.type) : KINDS_BY_TOOL[tool];

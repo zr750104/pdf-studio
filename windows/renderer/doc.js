@@ -1429,6 +1429,45 @@ async function addAnnotation(doc, page, pageRefs, o) {
   page.node.addAnnot(ref);
 }
 
+/** 作業中の lib で入力したフォームの欄（pdf-lib の変更の印）。AcroForm がない文書では作らずに空を返す */
+export function libDirtyFields() {
+  if (!state.lib?.catalog.lookup(PDFName.of('AcroForm'))) return [];
+  return [...(state.lib.getForm().dirtyFields || [])];
+}
+
+/** 注釈 o をページの中身として描き込む（焼き込み） */
+async function drawObjectOnPage(doc, page, o) {
+  const sink = new OpSink(doc);
+  await drawObject(sink, o);
+  const res = sink.resources();
+  const map = {};
+  for (const [k, ref] of Object.entries(res.Font || {})) map[k] = page.node.newFontDictionary(k, ref);
+  for (const [k, ref] of Object.entries(res.XObject || {})) map[k] = page.node.newXObject(k, ref);
+  for (const [k, d] of Object.entries(res.ExtGState || {})) map[k] = page.node.newExtGState(k, d);
+  // 新しいリソース名に置き換える
+  const ops = sink.ops.map((o2) => {
+    const args = o2.args?.map((a) => (a instanceof PL.PDFName && map[a.asString().slice(1)] ? map[a.asString().slice(1)] : a));
+    return args ? PL.PDFOperator.of(o2.name, args) : o2;
+  });
+  page.pushOperators(op('q'), ...ops, op('Q'));
+}
+
+/**
+ * スクリーンショット用：index ページの注釈（PDF Studio で付けたもの）だけを描いた 1 ページの PDF。
+ * ページの枠（box = pdf.js の page.view）と回転は元のページに合わせ、中身は空（透明）。
+ * 文書全体を保存し直さないので、ページ数が多くても速い。pick で描く注釈を選ぶ。注釈がなければ null
+ */
+export async function objectsOnlyPage(index, box, rotate, pick = () => true) {
+  const list = (state.objects[state.pageIds[index]] || []).filter((o) => o.type !== 'redact' && o.type !== 'link' && pick(o));
+  if (!list.length) return null;
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([box[2] - box[0], box[3] - box[1]]);
+  page.setMediaBox(box[0], box[1], box[2] - box[0], box[3] - box[1]);
+  page.setRotation(degrees(rotate || 0));
+  for (const o of list) await drawObjectOnPage(doc, page, o);
+  return doc.save();
+}
+
 /**
  * 保存用バイト列を作る
  * @param {object} opt flatten: 注釈をページに焼き込む / security: 暗号化設定
@@ -1436,6 +1475,10 @@ async function addAnnotation(doc, page, pageRefs, o) {
 export async function buildOutput({ flatten = false, security = state.security, objects = state.objects, base = null, pageIds = state.pageIds, fromRecovery = false } = {}) {
   // base を渡すと state.lib には触れずにそこから作る（異常終了時の写し用。編集中の lib を書き換えないように）
   if (!base && !fromRecovery) await whenRecoveryIdle();
+  // 作業中の lib で入力したフォームの欄（変更の印）は、保存して読み直すと消える。
+  // 印がないと下の「変更のあった欄の外観の作り直し」が動かず、入力した文字が描かれないので、読み直した文書に付け直す
+  // （formDirty はページ操作で lib を保存すると false になるが、lib の印は残るので、印そのものを見る。異常終了時の写しは重くしないため作り直さない）
+  const dirtyFields = !base && !fromRecovery ? libDirtyFields() : [];
   base = base || await saveLib();
   const doc = await PDFDocument.load(base, { updateMetadata: false });
   const pages = doc.getPages();
@@ -1446,20 +1489,7 @@ export async function buildOutput({ flatten = false, security = state.security, 
       if (flatten) {
         if (o.type === 'link') { await addAnnotation(doc, pages[i], pageRefs, o); continue; }
         if (o.type === 'redact') continue;
-        const sink = new OpSink(doc);
-        await drawObject(sink, o);
-        const page = pages[i];
-        const res = sink.resources();
-        const map = {};
-        for (const [k, ref] of Object.entries(res.Font || {})) map[k] = page.node.newFontDictionary(k, ref);
-        for (const [k, ref] of Object.entries(res.XObject || {})) map[k] = page.node.newXObject(k, ref);
-        for (const [k, d] of Object.entries(res.ExtGState || {})) map[k] = page.node.newExtGState(k, d);
-        // 新しいリソース名に置き換える
-        const ops = sink.ops.map((o2) => {
-          const args = o2.args?.map((a) => (a instanceof PL.PDFName && map[a.asString().slice(1)] ? map[a.asString().slice(1)] : a));
-          return args ? PL.PDFOperator.of(o2.name, args) : o2;
-        });
-        page.pushOperators(op('q'), ...ops, op('Q'));
+        await drawObjectOnPage(doc, pages[i], o);
       } else {
         await addAnnotation(doc, pages[i], pageRefs, o);
       }
@@ -1467,6 +1497,7 @@ export async function buildOutput({ flatten = false, security = state.security, 
   }
   // 入力したフォームの外観を日本語フォントで作り直す（変更のあったフィールドだけ）
   const form = doc.getForm();
+  for (const ref of dirtyFields) form.markFieldAsDirty(ref);
   const fields = form.getFields();
   if (fields.length) {
     if (fields.some((f) => f.needsAppearancesUpdate())) {

@@ -3,9 +3,9 @@ import {
   state, bus, PL, pdfjsLib, PDFJS_OPTS, hasDoc, pageCount, openBytes, newBlankDocument, buildOutput, changeStructure, setDirty, can, loadLib,
   rotatePages, deletePages, movePages, duplicatePages, insertBlank, insertFromSources, replaceWithImage,
   withDisplaySpace, addInvisibleText, jpFont, textFont, THAI, pageText, hexToRgb, setMetadata, objBounds,
-  UNITS, scaleFactor, setMeasureScale, measureValue, normalizePageSize, PAPER_SIZES
+  UNITS, scaleFactor, setMeasureScale, measureValue, normalizePageSize, PAPER_SIZES, objectsOnlyPage, libDirtyFields
 } from './doc.js';
-import { scrollToPage, currentPage, select, setTool, currentScale, startCalibration } from './viewer.js';
+import { view, scrollToPage, currentPage, select, setTool, currentScale, startCalibration } from './viewer.js';
 import { ask, alertBox, confirmBox, toast, progress, parseRange, compactRange, canvasToBytes, baseName, formatBytes, el } from './util.js';
 import { selectedPages } from './panels.js';
 import { isTiff, addTiffPages, lastStats as tiffStats } from './tiff.js';
@@ -516,6 +516,142 @@ export async function renderToCanvas(pdf, index, dpi, { rotate = true, annotatio
   }
   await page.render({ canvasContext: ctx, viewport: vp, annotationMode: annotations ? pdfjsLib.AnnotationMode.ENABLE : pdfjsLib.AnnotationMode.DISABLE }).promise;
   return { canvas: c, vp };
+}
+
+// ---------------------------------------------------------------- スクリーンショット
+
+/** 解像度固定モードで選べる解像度 (dpi) */
+export const SNAPSHOT_DPIS = [72, 96, 150, 200, 300, 600];
+const SNAPSHOT_KEY = 'snapshotRes';
+/** 1 枚の画像の最大画素数（A4 全体の 600 dpi ≒ 3,500 万画素は通る） */
+const SNAPSHOT_MAX_PIXELS = 64e6;
+/** 画像の一辺の最大画素数（Chromium の canvas の上限 32,767 より少し小さく） */
+const SNAPSHOT_MAX_SIDE = 32000;
+
+/** 解像度の設定 { fixed, dpi }。タブごとに画面が別なので、毎回読み直す */
+export function snapshotPrefs() {
+  let v = {};
+  try { v = JSON.parse(localStorage.getItem(SNAPSHOT_KEY) || '{}') || {}; } catch { v = {}; }
+  return { fixed: !!v.fixed, dpi: SNAPSHOT_DPIS.includes(v.dpi) ? v.dpi : 150 };
+}
+export function setSnapshotPrefs(patch) {
+  try { localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({ ...snapshotPrefs(), ...patch })); } catch { /* 保存できなくても今回は使える */ }
+}
+
+/**
+ * スクリーンショット：page ページの rect（PDF 座標）の範囲を、注釈も含めて画像にしてクリップボードにコピーする。
+ * 解像度は、固定モードなら設定の dpi、そうでなければ今の画面の倍率（見えているとおりの細かさ）。
+ * 下地は画面と同じ描き方（スキャンのページはワーカーで範囲だけ）、注釈は注釈だけの PDF を透明に重ねる。
+ * 戻り値 { width, height, dpi, copied }（copied はクリップボードから読み返した大きさ）
+ */
+export async function snapshot({ page: i, rect }) {
+  if (!requireDoc() || !allowed('copy')) return null;
+  const pdf = state.pdf;
+  const pdfPage = await pdf.getPage(i + 1);
+  const vp1 = pdfPage.getViewport({ scale: 1, rotation: pdfPage.rotate });
+  // 範囲を表示の座標（倍率 1）にして、ページの中に収める
+  const [ax, ay, bx, by] = vp1.convertToViewportRectangle([rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]]);
+  let x0 = Math.max(0, Math.min(ax, bx)), y0 = Math.max(0, Math.min(ay, by));
+  let x1 = Math.min(vp1.width, Math.max(ax, bx)), y1 = Math.min(vp1.height, Math.max(ay, by));
+  if (x1 - x0 < 1 || y1 - y0 < 1) return null;
+  const prefs = snapshotPrefs();
+  const want = prefs.fixed ? prefs.dpi : view.scale * 72 * (window.devicePixelRatio || 1);
+  let k = want / 72;
+  // 画素数と一辺の長さの上限（丸めで超えないよう少し余裕を持たせる）
+  const limit = Math.min(Math.sqrt(SNAPSHOT_MAX_PIXELS / ((x1 - x0) * (y1 - y0))), SNAPSHOT_MAX_SIDE / Math.max(x1 - x0, y1 - y0)) * 0.995;
+  const reduced = k > limit;
+  if (reduced) k = limit;
+  // 時間がかかるときだけ進み具合を出す（すぐ終わるときに画面がちらつかないように）
+  let pr = null;
+  const slow = setTimeout(() => { pr = progress('スクリーンショットを作っています…', 2); pr.status(0.5, t('スクリーンショットを作っています…')); }, 400);
+  const canvas = document.createElement('canvas');
+  let outPdf = null;
+  try {
+    const ctx = canvas.getContext('2d');
+    const size = () => {
+      canvas.width = Math.max(1, Math.round((x1 - x0) * k));
+      canvas.height = Math.max(1, Math.round((y1 - y0) * k));
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    };
+    const renderRegion = (page, extra = {}) => page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: 1, rotation: page.rotate }),
+      transform: [k, 0, 0, k, -x0 * k, -y0 * k], annotationMode: pdfjsLib.AnnotationMode.ENABLE, ...extra }).promise;
+    let via = 'pdfjs';
+    // フォームに入力したページは、入力した値が pdf.js の文書にまだ入っていないので、保存結果（注釈も焼き込み済み）から描く
+    // （ページ操作のあとは formDirty が false になるので、lib に残っている変更の印で判断する）
+    const formEdited = (state.formDirty || libDirtyFields().length > 0) && (await pdfPage.getAnnotations()).some((a) => a.subtype === 'Widget');
+    const scan = !formEdited && pdf === state.pdf && scanAvailable() ? scanInfo(i) : null;
+    if (formEdited) {
+      via = 'output';
+      outPdf = await pdfjsLib.getDocument({ data: await buildOutput({ flatten: true, security: null }), ...PDFJS_OPTS }).promise;
+      size();
+      await renderRegion(await outPdf.getPage(i + 1));
+    } else {
+      let ok = false;
+      if (scan) {
+        // スキャン画像だけのページは、ワーカーで範囲だけを展開する（大きな図面でも全体を展開しない）。
+        // 表示の範囲を画像の画素の範囲に直し（回転していれば戻す）、画素の境目にそろえる（注釈とずれないように）
+        const box = pdfPage.view, bw = box[2] - box[0], bh = box[3] - box[1];
+        const toImg = (u, v) => { const [px, py] = vp1.convertToPdfPoint(u, v); return [((px - box[0]) / bw) * scan.w, (1 - (py - box[1]) / bh) * scan.h]; };
+        const cs = [toImg(x0, y0), toImg(x1, y0), toImg(x0, y1), toImg(x1, y1)];
+        const ix0 = Math.max(0, Math.floor(Math.min(...cs.map((c) => c[0])) + 1e-6)), iy0 = Math.max(0, Math.floor(Math.min(...cs.map((c) => c[1])) + 1e-6));
+        const ix1 = Math.min(scan.w, Math.ceil(Math.max(...cs.map((c) => c[0])) - 1e-6)), iy1 = Math.min(scan.h, Math.ceil(Math.max(...cs.map((c) => c[1])) - 1e-6));
+        if (ix1 > ix0 && iy1 > iy0) {
+          const toView = (ix, iy) => vp1.convertToViewportPoint(box[0] + (ix / scan.w) * bw, box[1] + (1 - iy / scan.h) * bh);
+          const [ua, va] = toView(ix0, iy0), [ub, vb] = toView(ix1, iy1);
+          x0 = Math.min(ua, ub); x1 = Math.max(ua, ub); y0 = Math.min(va, vb); y1 = Math.max(va, vb);
+          size();
+          const swap = scan.rotate === 90 || scan.rotate === 270;
+          const bmp = await renderScan(scan, swap ? canvas.height : canvas.width, swap ? canvas.width : canvas.height, { x: ix0, y: iy0, w: ix1 - ix0, h: iy1 - iy0 }).catch(() => null);
+          if (bmp) { drawScan(ctx, bmp, scan.rotate, canvas.width, canvas.height, scan.interpolate); bmp.close(); ok = true; via = 'scan'; }
+        }
+      }
+      if (!ok) {
+        size();
+        await renderRegion(pdfPage);
+      }
+      // PDF Studio で付けた注釈（画面では SVG で重ねている）を重ねる。
+      // ハイライトは画面と同じく「乗算」で重ねる（下の文字を薄くしない）ので、別の画像に描いてから合成する
+      const layer = async (pick, multiply) => {
+        const bytes = await objectsOnlyPage(i, pdfPage.view, pdfPage.rotate, pick);
+        if (!bytes) return;
+        const odoc = await pdfjsLib.getDocument({ data: bytes, ...PDFJS_OPTS }).promise;
+        try {
+          const op = await odoc.getPage(1);
+          const ovp = op.getViewport({ scale: 1, rotation: op.rotate });
+          const tr = [k, 0, 0, k, -x0 * k, -y0 * k];
+          if (!multiply) { await op.render({ canvasContext: ctx, viewport: ovp, transform: tr, background: 'rgba(0,0,0,0)' }).promise; return; }
+          const c2 = document.createElement('canvas');
+          c2.width = canvas.width; c2.height = canvas.height;
+          await op.render({ canvasContext: c2.getContext('2d'), viewport: ovp, transform: tr, background: 'rgba(0,0,0,0)' }).promise;
+          ctx.save(); ctx.globalCompositeOperation = 'multiply'; ctx.drawImage(c2, 0, 0); ctx.restore();
+          c2.width = 0;
+        } finally { odoc.destroy(); }
+      };
+      await layer((o) => o.type === 'highlight', true);
+      await layer((o) => o.type !== 'highlight', false);
+    }
+    if (pr?.cancelled) return null;
+    const bytes = await canvasToBytes(canvas, 'image/png');
+    const copied = await window.api.copyImage(bytes);
+    const dpi = Math.round(k * 72);
+    const res = { width: canvas.width, height: canvas.height, dpi, copied, reduced, via };
+    if (window.__keepSnapshot) res.bytes = bytes; // 自動テストで画素を比べるときだけ
+    window.__lastSnapshot = res;
+    if (!copied) { alertBox('クリップボードにコピーできませんでした'); return res; }
+    if (reduced) toast(`画像が大きすぎるため、解像度を ${dpi} dpi に下げてコピーしました`, 4000);
+    else toast(`画像をコピーしました（${canvas.width} × ${canvas.height} 画素、${dpi} dpi）`);
+    return res;
+  } catch (e) {
+    console.warn('snapshot', e);
+    alertBox('スクリーンショットを作れませんでした', e.message);
+    return null;
+  } finally {
+    clearTimeout(slow);
+    pr?.close();
+    outPdf?.destroy();
+    canvas.width = 0;
+  }
 }
 
 // ---------------------------------------------------------------- 書き出し

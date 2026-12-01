@@ -513,6 +513,231 @@ async function tiffPixelTests() {
   }
 }
 
+/** スクリーンショット：解像度固定・画面の表示のまま・回転とトリミング・注釈（ハイライトは乗算）・フォームの入力値・大きな図面 */
+async function snapshotTests() {
+  const savedPrefs = F.snapshotPrefs();
+  const gray = (d, k) => (d[k] + d[k + 1] + d[k + 2]) / 3;
+  const pixels = async (bytes) => {
+    const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+    const ctx = c.getContext('2d'); ctx.drawImage(bmp, 0, 0); bmp.close();
+    return ctx.getImageData(0, 0, c.width, c.height);
+  };
+  // 2 ページの文書。2 ページ目は回転 90°・トリミングあり（ずれやすい条件）
+  const d = await PL.PDFDocument.create();
+  const p1 = d.addPage([400, 300]);
+  p1.drawRectangle({ x: 40, y: 40, width: 120, height: 80, color: PL.rgb(0, 0, 0.8) });
+  const p2 = d.addPage([500, 400]);
+  p2.drawRectangle({ x: 60, y: 60, width: 200, height: 100, color: PL.rgb(0, 0.6, 0) });
+  for (let k = 0; k < 12; k++) p2.drawLine({ start: { x: 30 + k * 35, y: 30 }, end: { x: 50 + k * 30, y: 370 }, thickness: 1 + (k % 3), color: PL.rgb(0, 0, 0) });
+  p2.setCropBox(20, 20, 440, 360);
+  p2.setRotation(PL.degrees(90));
+  await openBytes(await d.save(), { name: 'snapshot.pdf', askPassword: async () => null });
+  await ready();
+  addObject(1, { type: 'rect', rect: [150, 150, 140, 90], color: '#e03131', fill: '', width: 5, opacity: 1 });
+  await sleep(100);
+  window.__keepSnapshot = true;
+  const rect = [40, 40, 360, 280]; // PDF 座標（トリミングの内側）
+  // 解像度固定 150 dpi：大きさが倍率に関係なく決まり、ページ全体を同じ dpi で描いて切り抜いた画像と一致する
+  F.setSnapshotPrefs({ fixed: true, dpi: 150 });
+  zoomTo(0.6);
+  await sleep(200);
+  const a = await F.snapshot({ page: 1, rect });
+  const k = 150 / 72;
+  // 回転 90° なので縦横が入れ替わる
+  check(a && Math.abs(a.width - 280 * k) <= 1 && Math.abs(a.height - 360 * k) <= 1 && a.dpi === 150,
+    `スクリーンショット：解像度固定 150 dpi の大きさ (${a?.width}×${a?.height}, ${a?.dpi} dpi, 期待 ${Math.round(280 * k)}×${Math.round(360 * k)})`);
+  check(a && a.copied && a.copied.width === a.width && a.copied.height === a.height, `スクリーンショット：クリップボードにコピーされる (読み返し ${JSON.stringify(a?.copied)})`);
+  if (a) {
+    const bytes = await buildOutput({ flatten: true, security: null });
+    const pdf = await pdfjsLib.getDocument({ data: bytes, ...PDFJS_OPTS }).promise;
+    const { canvas, vp } = await F.renderToCanvas(pdf, 1, 150);
+    const [ax, ay, bx, by] = vp.convertToViewportRectangle([rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]]);
+    const x0 = Math.round(Math.min(ax, bx)), y0 = Math.round(Math.min(ay, by));
+    const ref = canvas.getContext('2d').getImageData(x0, y0, a.width, a.height).data;
+    const got = (await pixels(a.bytes)).data;
+    let diff = 0, bad = 0, red = 0, green = 0;
+    for (let q = 0; q < got.length; q += 4) {
+      const g1 = gray(got, q), g2 = gray(ref, q);
+      diff += Math.abs(g1 - g2);
+      if (Math.abs(g1 - g2) > 100) bad++;
+      if (got[q] > 180 && got[q + 1] < 90 && got[q + 2] < 90) red++;
+      if (got[q + 1] > 120 && got[q] < 60 && got[q + 2] < 60) green++;
+    }
+    const px = got.length / 4;
+    check(diff / px < 4 && bad / px < 0.01 && red > 500 && green > 500,
+      `スクリーンショット：回転・トリミングしたページでも、保存結果を描いて切り抜いた画像と一致（注釈も写る） (平均差 ${(diff / px).toFixed(2)}, 大きな差 ${(bad / px * 100).toFixed(2)}%, 赤 ${red}, 緑 ${green})`);
+    canvas.width = 0;
+    pdf.destroy();
+  }
+  // ハイライトは画面と同じく乗算で重なる（黒い所は黒のまま、白い所は黄色）
+  {
+    const hd = await PL.PDFDocument.create();
+    hd.addPage([300, 200]).drawRectangle({ x: 50, y: 80, width: 100, height: 40, color: PL.rgb(0, 0, 0) });
+    await openBytes(await hd.save(), { name: 'hl.pdf', askPassword: async () => null });
+    await ready();
+    addObject(0, { type: 'highlight', quads: [[30, 70, 200, 60]], rect: [30, 70, 200, 60], color: '#ffd43b', opacity: 0.45 });
+    F.setSnapshotPrefs({ fixed: true, dpi: 72 });
+    const h = await F.snapshot({ page: 0, rect: [0, 0, 300, 200] });
+    const hp = h && (await pixels(h.bytes)).data;
+    const at2 = (x, y) => { const q = ((200 - y) * h.width + x) * 4; return [hp[q], hp[q + 1], hp[q + 2]]; };
+    const blk = hp && at2(100, 100), yel = hp && at2(180, 100);
+    check(hp && Math.max(...blk) < 40 && yel[2] < 200 && yel[0] > 200, `スクリーンショット：ハイライトは乗算で重なる（黒は黒のまま） (黒の上 ${blk}, 白の上 ${yel})`);
+  }
+  // フォームに入力した値も写る（pdf.js の文書にはまだ入っていない値）
+  {
+    const fd = await PL.PDFDocument.create();
+    const fp = fd.addPage([300, 200]);
+    const tf = fd.getForm().createTextField('name');
+    tf.addToPage(fp, { x: 20, y: 80, width: 260, height: 50, borderWidth: 0 });
+    await openBytes(await fd.save(), { name: 'form.pdf', askPassword: async () => null });
+    await ready();
+    const dark = async () => {
+      const q = await F.snapshot({ page: 0, rect: [20, 80, 260, 50] });
+      const dd = (await pixels(q.bytes)).data;
+      let n = 0;
+      for (let k2 = 0; k2 < dd.length; k2 += 4) if (dd[k2] < 100) n++;
+      return [n, q.via];
+    };
+    const [before] = await dark();
+    state.lib.getForm().getTextField('name').setText('WWWWWWWW');
+    state.formDirty = true;
+    const [after, via] = await dark();
+    // 保存結果（焼き込まない）でも、入力した文字が欄に描かれる（外観を作り直す。ほかのアプリで空欄に見えないように）
+    {
+      const od = await pdfjsLib.getDocument({ data: await buildOutput({ security: null }), ...PDFJS_OPTS }).promise;
+      const { canvas: oc } = await F.renderToCanvas(od, 0, 72);
+      const odd = oc.getContext('2d').getImageData(0, 0, oc.width, oc.height).data;
+      let n = 0;
+      for (let k2 = 0; k2 < odd.length; k2 += 4) if (odd[k2] < 100) n++;
+      check(n > 200, `保存結果でも、フォームに入力した文字が欄に描かれる (暗い画素 ${n})`);
+      oc.width = 0;
+      od.destroy();
+    }
+    // 入力したあとでページを回転しても（formDirty は false になる）、入力した文字が写り、保存結果にも描かれる
+    state.lib.getForm().getTextField('name').setText('MMMMMMMM');
+    state.formDirty = true;
+    await changeStructure((lib) => rotatePages(lib, [0], 180));
+    await ready();
+    const [afterRot, viaRot] = await dark();
+    let nRot = 0;
+    {
+      const od = await pdfjsLib.getDocument({ data: await buildOutput({ security: null }), ...PDFJS_OPTS }).promise;
+      const { canvas: oc } = await F.renderToCanvas(od, 0, 72);
+      const odd = oc.getContext('2d').getImageData(0, 0, oc.width, oc.height).data;
+      for (let k2 = 0; k2 < odd.length; k2 += 4) if (odd[k2] < 100) nRot++;
+      oc.width = 0;
+      od.destroy();
+    }
+    check(!state.formDirty && afterRot > 200 && viaRot === 'output' && nRot > 200, `フォームに入力したあとページを回転しても、入力した文字が写り保存結果にも描かれる (スクリーンショット ${afterRot} ${viaRot}, 保存結果 ${nRot})`);
+    state.formDirty = false;
+    check(after > before + 200, `スクリーンショット：フォームに入力した値も写る (暗い画素 ${before} → ${after}, ${via})`);
+  }
+  await openBytes(await d.save(), { name: 'snapshot.pdf', askPassword: async () => null });
+  await ready();
+  // 固定しないとき：画面に見えている細かさ（倍率 × 画面の画素密度）
+  F.setSnapshotPrefs({ fixed: false });
+  const b = await F.snapshot({ page: 0, rect: [0, 0, 200, 100] });
+  const kb = view.scale * (window.devicePixelRatio || 1);
+  check(b && Math.abs(b.width - 200 * kb) <= 1 && Math.abs(b.height - 100 * kb) <= 1, `スクリーンショット：固定しないときは画面の表示のまま (${b?.width}×${b?.height}, 倍率 ${kb.toFixed(2)})`);
+  // ページの外まで囲んでも、ページの中に収める
+  F.setSnapshotPrefs({ fixed: true, dpi: 72 });
+  const c = await F.snapshot({ page: 0, rect: [-100, -100, 300, 250] });
+  check(c && c.width === 200 && c.height === 150, `スクリーンショット：ページの外はページの中に収める (${c?.width}×${c?.height})`);
+  // 大きすぎるときは解像度を下げ、下げたことを知らせる（A0 の 600 dpi）
+  const big = await PL.PDFDocument.create();
+  big.addPage([2384, 3370]).drawRectangle({ x: 100, y: 100, width: 500, height: 500, color: PL.rgb(0, 0, 0) });
+  await openBytes(await big.save(), { name: 'a0.pdf', askPassword: async () => null });
+  await ready();
+  F.setSnapshotPrefs({ fixed: true, dpi: 600 });
+  const t0 = performance.now();
+  const e = await F.snapshot({ page: 0, rect: [0, 0, 2384, 3370] });
+  const ms = Math.round(performance.now() - t0);
+  check(e && e.reduced && e.dpi < 600 && e.width * e.height <= 64e6 && e.copied?.width === e.width, `スクリーンショット：大きすぎるときは解像度を下げる (${e?.width}×${e?.height}, ${e?.dpi} dpi, ${ms} ms)`);
+  // A4 全体の 600 dpi は下げずに通る
+  const a4 = await PL.PDFDocument.create();
+  a4.addPage([595, 842]);
+  await openBytes(await a4.save(), { name: 'a4.pdf', askPassword: async () => null });
+  await ready();
+  const f = await F.snapshot({ page: 0, rect: [0, 0, 595, 842] });
+  check(f && !f.reduced && f.dpi === 600, `スクリーンショット：A4 全体の 600 dpi は下げない (${f?.width}×${f?.height}, ${f?.dpi} dpi)`);
+  // 道具を選んでドラッグすると、コピーされる
+  F.setSnapshotPrefs({ fixed: true, dpi: 96 });
+  window.__lastSnapshot = null;
+  setTool('snapshot');
+  zoomTo(1);
+  await sleep(300);
+  await whenIdle();
+  const sc = view.scale;
+  const r = view.pages[0].div.getBoundingClientRect();
+  await mouseDrag(r.left + 40, r.top + 40, r.left + 200, r.top + 160);
+  for (let w = 0; w < 50 && !window.__lastSnapshot; w++) await sleep(100);
+  const g = window.__lastSnapshot;
+  check(g && g.dpi === 96 && g.copied?.width === g.width && Math.abs(g.width - (160 / sc) * 96 / 72) <= 2, `スクリーンショット：道具でドラッグするとコピーされる (${g?.width}×${g?.height}, ${g?.dpi} dpi, 読み返し ${JSON.stringify(g?.copied)}, 倍率 ${sc} → ${view.scale}, 期待幅 ${((160 / sc) * 96 / 72).toFixed(1)})`);
+  setTool('hand');
+  // 大きなスキャン図面（2.8 億画素の白黒画像だけのページ）：範囲だけを展開して速く作る
+  {
+    const S = await import('./scanpages.js');
+    const W = 20000, H = 14000, row = W / 8;
+    const raw = new Uint8Array(row * H).fill(0xff);
+    for (let y = 0; y < H; y += 200) raw.fill(0, y * row, (y + 4) * row); // 横線
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x += 250) raw[y * row + (x >> 3)] &= ~(0x80 >> (x & 7)); // 縦線
+    const z = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+    const sd = await PL.PDFDocument.create();
+    const sp = sd.addPage([2000, 1400]);
+    const img = sd.context.register(sd.context.stream(z, { Type: 'XObject', Subtype: 'Image', Width: W, Height: H, ColorSpace: 'DeviceGray', BitsPerComponent: 1, Filter: 'FlateDecode' }));
+    sp.node.setXObject(PL.PDFName.of('Im0'), img);
+    sp.node.set(PL.PDFName.of('Contents'), sd.context.register(sd.context.stream('q 2000 0 0 1400 0 0 cm /Im0 Do Q')));
+    await openBytes(await sd.save(), { name: 'bigscan.pdf', askPassword: async () => null });
+    await ready();
+    const info = S.scanAvailable() ? S.scanInfo(0) : null;
+    const times = [];
+    let darkOk = true;
+    for (const dpi of [300, 600]) {
+      F.setSnapshotPrefs({ fixed: true, dpi });
+      const t1 = performance.now();
+      const q = await F.snapshot({ page: 0, rect: [500, 500, 300, 200] });
+      times.push(`${dpi} dpi ${Math.round(performance.now() - t1)} ms (${q?.width}×${q?.height})`);
+      if (!q) { darkOk = false; continue; }
+      const dd = (await pixels(q.bytes)).data;
+      let dark = 0;
+      for (let k2 = 0; k2 < dd.length; k2 += 4) if (dd[k2] < 100) dark++;
+      if (dark < 1000 || Math.abs(q.width - 300 * dpi / 72) > 2) darkOk = false;
+    }
+    // 回転したスキャン（90°）でも、範囲だけをワーカーで描き、pdf.js で描いた画像と一致する
+    state.lib.getPage(0).setRotation(PL.degrees(90));
+    await refreshFromLib();
+    await ready();
+    const info90 = S.scanAvailable() ? S.scanInfo(0) : null;
+    F.setSnapshotPrefs({ fixed: true, dpi: 300 });
+    const t2 = performance.now();
+    const rq = await F.snapshot({ page: 0, rect: [500, 500, 300, 200] });
+    const ms2 = Math.round(performance.now() - t2);
+    let diff90 = -1;
+    if (rq) {
+      const pg = await state.pdf.getPage(1);
+      const vp = pg.getViewport({ scale: 1, rotation: pg.rotate });
+      const [ux, uy, wx, wy] = vp.convertToViewportRectangle([500, 500, 800, 700]);
+      const kk = 300 / 72, c3 = document.createElement('canvas');
+      c3.width = rq.width; c3.height = rq.height;
+      const c3x = c3.getContext('2d'); c3x.fillStyle = '#fff'; c3x.fillRect(0, 0, c3.width, c3.height);
+      await pg.render({ canvasContext: c3x, viewport: vp, transform: [kk, 0, 0, kk, -Math.min(ux, wx) * kk, -Math.min(uy, wy) * kk] }).promise;
+      const ra = c3x.getImageData(0, 0, c3.width, c3.height).data, rb = (await pixels(rq.bytes)).data;
+      let sum = 0;
+      for (let k2 = 0; k2 < ra.length; k2 += 4) sum += Math.abs(gray(ra, k2) - gray(rb, k2));
+      diff90 = sum / (ra.length / 4);
+      c3.width = 0;
+    }
+    check(info90 && rq?.via === 'scan' && rq.width === Math.round(200 * 300 / 72) && diff90 >= 0 && diff90 < 12,
+      `スクリーンショット：回転したスキャンも範囲だけ描き、pdf.js と一致 (${rq?.via}, ${rq?.width}×${rq?.height}, 平均差 ${diff90.toFixed(2)}, ${ms2} ms)`);
+    const slowest = Math.max(...times.map((x) => +x.split(' ')[2]));
+    check(info && darkOk && slowest < 5000, `スクリーンショット：大きなスキャン図面でも範囲だけ速く作る (速い表示の対象 ${!!info}, ${times.join(' / ')})`);
+  }
+  window.__keepSnapshot = false;
+  F.setSnapshotPrefs(savedPrefs);
+  setTool('hand');
+}
+
 /**
  * スキャン画像のページの速い表示：pdf.js で描いた画素と比べる（G4 そのまま／Flate、白黒の向き、回転、幅が 8 の倍数でない画像）。
  * 中身を足したページ（透かしなど）は速い表示の対象から外れること
@@ -917,10 +1142,11 @@ async function wrapTests() {
   scrollToPage(0, false);
   await sleep(150);
   stepPage(1);
-  await sleep(400);
+  // 画面の移動は少し遅れて効くことがある（0.5 秒ほど）ので、動くまで待つ
+  for (let w = 0; w < 40 && currentPage() !== 2; w++) await sleep(100);
   const afterNext = currentPage();
   stepPage(-1);
-  await sleep(400);
+  for (let w = 0; w < 40 && currentPage() !== 0; w++) await sleep(100);
   check(afterNext === 2 && currentPage() === 0, `見開きで次・前のページが行ごとに動く (次 → ${afterNext + 1}、前 → ${currentPage() + 1})`);
   setLayout('single');
   await ready();
@@ -2146,6 +2372,7 @@ export async function run() {
     if (only === 'session') { await sessionTests(out); throw new Error('__only__'); }
     if (only === 'overlay') { await overlayTests(); throw new Error('__only__'); }
     if (only === 'pageedit') { await pageEditTests(); throw new Error('__only__'); }
+    if (only === 'snapshot') { await snapshotTests(); throw new Error('__only__'); }
     await layoutTests();
     await sharpTests();
     await tabTests();
@@ -2154,6 +2381,7 @@ export async function run() {
     await pageEditTests();
     await rotationTests();
     await measureTests();
+    await snapshotTests();
     await tiffTests();
     await tiffPixelTests();
     await scanFastTests();
@@ -2289,6 +2517,22 @@ export async function run() {
     const formOut = await textOf(await buildOutput());
     const fv = Object.fromEntries(formOut.annots.filter((a) => a.fieldName).map((a) => [a.fieldName, a.fieldValue]));
     check(fv['氏名'] === '山田 太郎' && String(fv['区分']).includes('社外') && fv['同意'] !== 'Off', `フォーム作成と日本語入力 ${JSON.stringify(fv)}`);
+    // 保存結果に、3 種類の欄（テキスト・チェック・ドロップダウン）の文字・印が描かれる（入力した欄の外観を作り直す）
+    {
+      const warns = [];
+      const ow = console.warn; console.warn = (...a) => { warns.push(String(a[0])); ow(...a); };
+      const od = await pdfjsLib.getDocument({ data: await buildOutput({ security: null }), ...PDFJS_OPTS }).promise;
+      console.warn = ow;
+      const pg = await od.getPage(1);
+      const vp = pg.getViewport({ scale: 2, rotation: pg.rotate });
+      const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+      const cx = c.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height);
+      await pg.render({ canvasContext: cx, viewport: vp }).promise;
+      const darkIn = (r) => { const [a, b, e, f] = vp.convertToViewportRectangle([r[0], r[1], r[0] + r[2], r[1] + r[3]]); const x = Math.round(Math.min(a, e)), y = Math.round(Math.min(b, f)), w = Math.round(Math.abs(e - a)), h = Math.round(Math.abs(f - b)); const d2 = cx.getImageData(x, y, w, h).data; let n = 0; for (let q = 0; q < d2.length; q += 4) if (d2[q] < 110) n++; return n; };
+      const dk = Object.fromEntries((await pg.getAnnotations()).filter((a) => a.fieldName).map((a) => [a.fieldName, darkIn([a.rect[0], a.rect[1], a.rect[2] - a.rect[0], a.rect[3] - a.rect[1]])]));
+      check(dk['氏名'] > 100 && dk['同意'] > 20 && dk['区分'] > 50 && !warns.some((w) => w.includes('form appearance')), `保存結果にフォームの文字・チェック・選択が描かれる (${JSON.stringify(dk)}, 警告 ${warns.length})`);
+      c.width = 0; od.destroy();
+    }
     await buildPages(0);
     scrollToPage(0, false);
     await shot('05_forms');

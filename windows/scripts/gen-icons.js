@@ -1,7 +1,7 @@
 // lucide-static から使用するアイコンだけを抜き出して renderer/icons.js を生成する
 const fs = require('fs');
 const path = require('path');
-const names = ['mouse-pointer-2', 'hand', 'highlighter', 'underline', 'strikethrough', 'sticky-note', 'type',
+const names = ['mouse-pointer-2', 'hand', 'camera', 'highlighter', 'underline', 'strikethrough', 'sticky-note', 'type',
   'text-cursor-input', 'pencil', 'square', 'circle', 'minus', 'move-up-right', 'image', 'pen-tool', 'stamp',
   'ruler', 'spline', 'pentagon', 'languages', 'eraser', 'crop', 'link', 'text-cursor', 'square-check-big', 'list', 'rectangle-horizontal', 'panel-left',
   'panel-right', 'zoom-in', 'zoom-out', 'maximize', 'chevron-up', 'chevron-down', 'undo-2', 'redo-2', 'save',

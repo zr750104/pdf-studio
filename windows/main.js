@@ -1,5 +1,5 @@
 // PDF Studio for Windows — メインプロセス
-const { app, BrowserWindow, WebContentsView, Menu, dialog, ipcMain, protocol, net, shell } = require('electron');
+const { app, BrowserWindow, WebContentsView, Menu, dialog, ipcMain, protocol, net, shell, clipboard, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -45,6 +45,7 @@ if (SELFTEST && !PERFTEST) {
   setInterval(() => {
     if (Date.now() - testWatch.last < LIMIT) return;
     process.stdout.write(`❌ 自動テストが止まりました: 「${testWatch.line}」のあと ${LIMIT / 1000} 秒進みません\n`);
+    restoreClipboard();
     app.exit(2);
   }, 10_000).unref?.();
 }
@@ -1475,11 +1476,37 @@ ipcMain.handle('selftest', async (e, cmd, arg) => {
       if (!ok) code = 1;
     }
     host.forceClose = true;
-    setTimeout(() => app.exit(code), 200);
+    setTimeout(() => { restoreClipboard(); app.exit(code); }, 200);
     return true;
   }
   return null;
 });
+// スクリーンショット：PNG をクリップボードにコピーし、画像の大きさを返す（自動テストでは読み返した大きさ）
+// 自動テストのときは、最初に元の中身を取っておき、終了時に戻す（使っている人のクリップボードを壊さない）
+// （テストは app.exit で終わり will-quit が来ないので、終わらせる所で restoreClipboard を呼ぶ）
+let clipboardBackup = null;
+function restoreClipboard() {
+  const b = clipboardBackup;
+  if (!b) return;
+  clipboardBackup = null;
+  const data = {};
+  if (b.text) data.text = b.text;
+  if (b.html && b.formats.includes('text/html')) data.html = b.html;
+  if (!b.image.isEmpty()) data.image = b.image;
+  if (Object.keys(data).length) clipboard.write(data); else clipboard.clear();
+}
+ipcMain.handle('copy-image', async (e, bytes) => {
+  const img = nativeImage.createFromBuffer(Buffer.from(bytes));
+  if (img.isEmpty()) return null;
+  if (SELFTEST && !clipboardBackup) {
+    clipboardBackup = { formats: clipboard.availableFormats(), text: clipboard.readText(), html: clipboard.readHTML(), image: clipboard.readImage() };
+    app.once('will-quit', restoreClipboard);
+  }
+  clipboard.writeImage(img);
+  // 読み返して確かめるのは自動テストのときだけ（大きな画像で時間とメモリを余分に使わないように）
+  return SELFTEST ? clipboard.readImage().getSize() : img.getSize();
+});
+
 ipcMain.handle('open-external', async (e, url) => {
   if (/^(https?:|mailto:)/i.test(url)) await shell.openExternal(url);
 });

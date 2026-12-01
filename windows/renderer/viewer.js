@@ -21,6 +21,7 @@ const svg = (tag, attrs = {}) => {
 export const TOOLS = {
   select: { label: '選択', icon: 'mouse-pointer-2', key: 'v', hint: '注釈をクリックで選択・ドラッグで移動、四隅でサイズ変更。ダブルクリックで内容を編集。文字のドラッグでテキスト選択。' },
   hand: { label: '手のひら', icon: 'hand', key: 'h', hint: 'ドラッグで表示をスクロールします。' },
+  snapshot: { label: 'スクリーンショット', icon: 'camera', hint: '画像にしたい範囲をドラッグすると、注釈も含めてクリップボードにコピーします。解像度は書式バーで固定できます。', perm: 'copy' },
   highlight: { label: 'ハイライト', icon: 'highlighter', key: 'u', hint: '文字をドラッグして選択するとハイライトされます。', perm: 'annotate' },
   underline: { label: '下線', icon: 'underline', hint: '文字をドラッグして選択すると下線が引かれます。', perm: 'annotate' },
   strike: { label: '取り消し線', icon: 'strikethrough', hint: '文字をドラッグして選択すると取り消し線が引かれます。', perm: 'annotate' },
@@ -46,9 +47,9 @@ export const TOOLS = {
   measureArea: { label: '面積の測定', icon: 'pentagon', hint: 'クリックで頂点を追加し、ダブルクリックか Enter で囲んで面積を測ります（Backspace で 1 つ戻る、Esc で中止）。', perm: 'annotate' },
   eraser: { label: '消しゴム', icon: 'eraser', hint: 'クリックした注釈を削除します。', perm: 'annotate' }
 };
-export const TOOL_GROUPS = [['select', 'hand'], ['highlight', 'underline', 'strike', 'note', 'text', 'edit'], ['ink', 'rect', 'ellipse', 'line', 'arrow'],
+export const TOOL_GROUPS = [['select', 'hand', 'snapshot'], ['highlight', 'underline', 'strike', 'note', 'text', 'edit'], ['ink', 'rect', 'ellipse', 'line', 'arrow'],
   ['image', 'signature', 'stamp'], ['measureDist', 'measurePerim', 'measureArea'], ['redact', 'crop', 'link'], ['formText', 'formCheck', 'formChoice'], ['eraser']];
-const DRAG_TOOLS = new Set(['text', 'ink', 'rect', 'ellipse', 'line', 'arrow', 'measureDist', 'redact', 'crop', 'link', 'formText', 'formCheck', 'formChoice']);
+const DRAG_TOOLS = new Set(['snapshot', 'text', 'ink', 'rect', 'ellipse', 'line', 'arrow', 'measureDist', 'redact', 'crop', 'link', 'formText', 'formCheck', 'formChoice']);
 const POLY_TOOLS = new Set(['measurePerim', 'measureArea']);
 // 距離の数値をつかんで動かせる道具
 const LABEL_TOOLS = new Set(['select', 'hand', 'measureDist', 'measurePerim', 'measureArea']);
@@ -1840,6 +1841,9 @@ async function onDragEnd(ev) {
       break;
     case 'crop':
       if (!small) emit('crop-request', { page: i, rect });
+      break;
+    case 'snapshot':
+      if (!small) emit('snapshot-request', { page: i, rect });
       break;
     case 'link':
       if (!small) createLink(i, rect);

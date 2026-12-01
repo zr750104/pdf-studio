@@ -137,6 +137,7 @@ async function init() {
     reloadSidebar();
   });
   bus.addEventListener('crop-request', (e) => run2(() => F.cropTo(e.detail)));
+  bus.addEventListener('snapshot-request', (e) => run2(() => F.snapshot(e.detail)));
   bus.addEventListener('form-field-request', (e) => run2(() => F.createFormField(e.detail)));
   bus.addEventListener('calibrate', (e) => run2(() => F.finishCalibration(e.detail)));
 

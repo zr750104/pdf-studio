@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('api', {
   openInNewWindow: (bytes, name, path) => ipcRenderer.invoke('open-in-new-window', bytes, name, path),
   showInFolder: (p) => ipcRenderer.invoke('show-in-folder', p),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
+  copyImage: (bytes) => ipcRenderer.invoke('copy-image', bytes),
   messageBox: (opts) => ipcRenderer.invoke('message-box', opts),
   convertToPdf: (p) => ipcRenderer.invoke('convert-to-pdf', p),
   exportDocx: (p, pages) => ipcRenderer.invoke('export-docx', p, pages),
