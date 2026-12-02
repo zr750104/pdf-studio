@@ -3,7 +3,7 @@ import {
   state, bus, PL, pdfjsLib, PDFJS_OPTS, hasDoc, pageCount, openBytes, newBlankDocument, buildOutput, changeStructure, setDirty, can, loadLib,
   rotatePages, deletePages, movePages, duplicatePages, insertBlank, insertFromSources, replaceWithImage,
   withDisplaySpace, addInvisibleText, jpFont, textFont, THAI, pageText, hexToRgb, setMetadata, objBounds,
-  UNITS, scaleFactor, setMeasureScale, measureValue, normalizePageSize, PAPER_SIZES, objectsOnlyPage, libDirtyFields
+  UNITS, scaleFactor, setMeasureScale, measureValue, normalizePageSize, PAPER_SIZES, objectsOnlyPage, libDirtyFields, MEASURE_SCREEN_PX
 } from './doc.js';
 import { view, scrollToPage, currentPage, select, setTool, currentScale, startCalibration } from './viewer.js';
 import { ask, alertBox, confirmBox, toast, progress, parseRange, compactRange, canvasToBytes, baseName, formatBytes, el } from './util.js';
@@ -583,7 +583,7 @@ export async function snapshot({ page: i, rect }) {
     const scan = !formEdited && pdf === state.pdf && scanAvailable() ? scanInfo(i) : null;
     if (formEdited) {
       via = 'output';
-      outPdf = await pdfjsLib.getDocument({ data: await buildOutput({ flatten: true, security: null }), ...PDFJS_OPTS }).promise;
+      outPdf = await pdfjsLib.getDocument({ data: await buildOutput({ flatten: true, security: null, measureLabelSize: MEASURE_SCREEN_PX / view.scale }), ...PDFJS_OPTS }).promise;
       size();
       await renderRegion(await outPdf.getPage(i + 1));
     } else {
@@ -613,7 +613,8 @@ export async function snapshot({ page: i, rect }) {
       // PDF Studio で付けた注釈（画面では SVG で重ねている）を重ねる。
       // ハイライトは画面と同じく「乗算」で重ねる（下の文字を薄くしない）ので、別の画像に描いてから合成する
       const layer = async (pick, multiply) => {
-        const bytes = await objectsOnlyPage(i, pdfPage.view, pdfPage.rotate, pick);
+        // 測定の数値は画面と同じ見える大きさにする（画面の見え方のまま写す）
+        const bytes = await objectsOnlyPage(i, pdfPage.view, pdfPage.rotate, pick, MEASURE_SCREEN_PX / view.scale);
         if (!bytes) return;
         const odoc = await pdfjsLib.getDocument({ data: bytes, ...PDFJS_OPTS }).promise;
         try {

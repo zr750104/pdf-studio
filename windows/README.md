@@ -40,6 +40,10 @@ Adobe Acrobat Pro の主要機能を備えた Windows 用 PDF エディタです
 
 新しい版の公開（開発者向け）: `package.json` の version を上げ、`release-notes.md` を書いてから `scripts/release.sh` を実行します（事前に `gh auth login`）。
 
+## 1.6.1 の変更点
+
+- 測定の数値の大きさ（doc.js measureLabel の o.labelSize、描くときだけ withLabelSize で付ける。保存する中身からは addAnnotation で消す）。画面は MEASURE_SCREEN_PX（12 CSS 画素）÷ 倍率で、選択枠も同じ大きさで囲む。保存・印刷は outputLabelSize＝9 × √(用紙の面積 ÷ A4)（A4 以下は 9。用紙は CropBox＝トリミング後の見えている大きさ）。白い下地の左右の余白も文字の大きさ × 2/3。スクリーンショットは画面と同じ大きさ
+
 ## 1.6.0 の変更点
 
 - スクリーンショットの道具（viewer.js TOOLS.snapshot、DRAG_TOOLS、snapshot-request → features.js snapshot）。範囲を表示の座標に直してページ内に収め、下地は画面と同じ描き方（スキャンだけのページは scanpages の renderScan に範囲を渡す。ほかは pdf.js に transform をずらして範囲だけ描く）。PDF Studio の注釈は doc.js objectsOnlyPage（注釈だけを焼き込んだ 1 ページの PDF。文書全体は保存し直さない）を透明な背景で重ねる。コピーは main.js copy-image（clipboard.writeImage、読み返した大きさを返す）

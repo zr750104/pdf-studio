@@ -3,7 +3,7 @@
 import {
   state, bus, emit, setDirty, pdfjsLib, newId, pageText, TEXT_ASCENT, LINE_HEIGHT, can,
   findObject, objectsOf, addObject as storeAdd, removeObject as storeRemove, updateObject as storeUpdate, beginGesture, endGesture,
-  objBounds, THAI, ANGLE_TYPES, rotateObjectBy, cloneObject, measureValue, measureLabel, MEASURE_LABEL_SIZE, DEFAULT_SCALE
+  objBounds, THAI, ANGLE_TYPES, rotateObjectBy, cloneObject, measureValue, measureLabel, MEASURE_SCREEN_PX, withLabelSize, DEFAULT_SCALE
 } from './doc.js';
 import { $, el, promptText, ask, toast, confirmBox } from './util.js';
 import { chooseStamp, chooseSignature } from './stamps.js';
@@ -1147,8 +1147,9 @@ function drawMeasure(g, o) {
   }
   // つかみやすいように、見えない太い線を重ねる
   g.append(svg('path', { d, fill: o.kind === 'area' ? 'transparent' : 'none', stroke: 'transparent', 'stroke-width': sw + 8 / view.scale }));
-  const L = measureLabel(o);
-  const fs = MEASURE_LABEL_SIZE;
+  // 数値は、拡大・縮小しても画面で同じ見える大きさにする（PDF 座標での大きさ = 画素 ÷ 倍率）
+  const L = measureLabel({ ...o, labelSize: MEASURE_SCREEN_PX / view.scale });
+  const fs = L.fs;
   // 距離の数値は、選択・手のひら・測定ツールでつかんで動かせる（data-mlabel、LABEL_TOOLS）
   const lg = svg('g', { transform: `rotate(${L.angle} ${L.cx} ${L.cy})`, ...(o.kind === 'distance' ? { class: 'mlabel', 'data-mlabel': '1' } : {}) });
   lg.append(svg('rect', { x: L.cx - L.w / 2, y: L.cy - L.h / 2, width: L.w, height: L.h, fill: '#ffffff', 'fill-opacity': 0.92 }));
@@ -1181,7 +1182,8 @@ export function drawOverlay(i) {
 
 /** 選択枠とリサイズハンドル（ページの表示座標。倍率によらず同じ見た目の大きさにする） */
 function selectionGroup(p, obj) {
-  const r = viewRect(p, objBounds(obj));
+  // 測定の枠は、画面での数値の大きさ（倍率に合わせた大きさ）で囲む
+  const r = viewRect(p, objBounds(withLabelSize(obj, MEASURE_SCREEN_PX / view.scale)));
   const s = view.scale;
   const g = svg('g', { class: 'selection' });
   const pad = 3 / s;

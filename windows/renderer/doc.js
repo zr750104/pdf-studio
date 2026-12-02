@@ -787,6 +787,19 @@ const MM_PER_PT = 25.4 / 72;
 export const scaleFactor = (n, unit) => MM_PER_PT * n * UNITS[unit];
 export const DEFAULT_SCALE = { factor: scaleFactor(1, 'mm'), unit: 'mm', label: '1:1', decimals: 1 };
 export const MEASURE_LABEL_SIZE = 9;
+/** 画面での測定の数値の大きさ（CSS 画素）。拡大・縮小しても同じ見える大きさにする */
+export const MEASURE_SCREEN_PX = 12;
+/**
+ * 保存・印刷するときの数値の大きさ（ポイント）：用紙が大きいほど大きくする（面積の比の平方根）。
+ * A4 以下は 9、A3 で約 13、A0 で約 36。ほかのアプリで全体を表示しても読めるように
+ */
+export function outputLabelSize(width, height) {
+  return Math.max(MEASURE_LABEL_SIZE, MEASURE_LABEL_SIZE * Math.sqrt((Math.abs(width * height)) / (595.28 * 841.89)));
+}
+/** 測定の注釈に、描くときだけ使う数値の大きさを付けた写しを返す（ほかの注釈はそのまま） */
+export function withLabelSize(o, size) {
+  return o.type === 'measure' && size ? { ...o, labelSize: size } : o;
+}
 
 const dist = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
@@ -817,8 +830,9 @@ export function measureValue(o) {
 export function measureLabel(o) {
   const pts = o.points;
   const { text } = measureValue(o);
-  const fs = MEASURE_LABEL_SIZE;
-  const w = Array.from(text).reduce((s, ch) => s + (ch.charCodeAt(0) < 128 ? 0.58 : 1), 0) * fs + 6;
+  // labelSize：描くときだけ渡す大きさ（画面では倍率に合わせ、保存では用紙に合わせる）。なければ 9 ポイント
+  const fs = o.labelSize || MEASURE_LABEL_SIZE;
+  const w = Array.from(text).reduce((s, ch) => s + (ch.charCodeAt(0) < 128 ? 0.58 : 1), 0) * fs + fs * 2 / 3; // 左右の余白も文字の大きさに合わせる（9pt で 6）
   const h = fs * 1.5;
   let c;
   if (o.kind === 'area') {
@@ -840,7 +854,7 @@ export function measureLabel(o) {
   }
   // 利用者が数値を動かした量（PDF 座標。もとの位置からのずれ）
   const off = Array.isArray(o.labelOffset) ? o.labelOffset : [0, 0];
-  return { text, cx: c[0] + off[0], cy: c[1] + off[1], w, h, angle: o.labelAngle || 0 };
+  return { text, cx: c[0] + off[0], cy: c[1] + off[1], w, h, fs, angle: o.labelAngle || 0 };
 }
 
 function measureBounds(o) {
@@ -1318,9 +1332,9 @@ async function drawObject(sink, o) {
       // 測定値のラベル（白地に文字。ページの向きに合わせて正立）
       const L = measureLabel(o);
       const font = await jpFont(doc);
-      const fs = MEASURE_LABEL_SIZE;
+      const fs = L.fs;
       const tw = font.widthOfTextAtSize(L.text, fs);
-      const bw = tw + 6, bh = fs * 1.5;
+      const bw = tw + fs * 2 / 3, bh = fs * 1.5;
       ops.push(op('q'), op('cm', ...rotationMatrix(L.angle, L.cx, L.cy)));
       ops.push(op('rg', 1, 1, 1), op('re', L.cx - bw / 2, L.cy - bh / 2, bw, bh), op('f'));
       const name = sink.font(font);
@@ -1350,6 +1364,7 @@ async function addAnnotation(doc, page, pageRefs, o) {
   const rect = [x - pad, y - pad, x + w + pad, y + h + pad];
   const store = { ...o };
   delete store.id;
+  delete store.labelSize; // 描くときだけの大きさは残さない
   const dict = {
     Type: 'Annot',
     Subtype: SUBTYPES[o.type],
@@ -1455,16 +1470,16 @@ async function drawObjectOnPage(doc, page, o) {
 /**
  * スクリーンショット用：index ページの注釈（PDF Studio で付けたもの）だけを描いた 1 ページの PDF。
  * ページの枠（box = pdf.js の page.view）と回転は元のページに合わせ、中身は空（透明）。
- * 文書全体を保存し直さないので、ページ数が多くても速い。pick で描く注釈を選ぶ。注釈がなければ null
+ * 文書全体を保存し直さないので、ページ数が多くても速い。pick で描く注釈を選ぶ。labelSize は測定の数値の大きさ。注釈がなければ null
  */
-export async function objectsOnlyPage(index, box, rotate, pick = () => true) {
+export async function objectsOnlyPage(index, box, rotate, pick = () => true, labelSize = null) {
   const list = (state.objects[state.pageIds[index]] || []).filter((o) => o.type !== 'redact' && o.type !== 'link' && pick(o));
   if (!list.length) return null;
   const doc = await PDFDocument.create();
   const page = doc.addPage([box[2] - box[0], box[3] - box[1]]);
   page.setMediaBox(box[0], box[1], box[2] - box[0], box[3] - box[1]);
   page.setRotation(degrees(rotate || 0));
-  for (const o of list) await drawObjectOnPage(doc, page, o);
+  for (const o of list) await drawObjectOnPage(doc, page, withLabelSize(o, labelSize));
   return doc.save();
 }
 
@@ -1472,7 +1487,7 @@ export async function objectsOnlyPage(index, box, rotate, pick = () => true) {
  * 保存用バイト列を作る
  * @param {object} opt flatten: 注釈をページに焼き込む / security: 暗号化設定
  */
-export async function buildOutput({ flatten = false, security = state.security, objects = state.objects, base = null, pageIds = state.pageIds, fromRecovery = false } = {}) {
+export async function buildOutput({ flatten = false, security = state.security, objects = state.objects, base = null, pageIds = state.pageIds, fromRecovery = false, measureLabelSize = null } = {}) {
   // base を渡すと state.lib には触れずにそこから作る（異常終了時の写し用。編集中の lib を書き換えないように）
   if (!base && !fromRecovery) await whenRecoveryIdle();
   // 作業中の lib で入力したフォームの欄（変更の印）は、保存して読み直すと消える。
@@ -1485,7 +1500,11 @@ export async function buildOutput({ flatten = false, security = state.security, 
   const pageRefs = pages.map((p) => p.ref);
   for (let i = 0; i < pages.length; i++) {
     const list = objects[pageIds[i]] || [];
-    for (const o of list) {
+    const size = pages[i].getCropBox(); // トリミングしたページは、見えている大きさで決める
+    // 測定の数値の大きさ：ふだんは用紙に合わせる。スクリーンショットでは画面と同じ大きさを渡す
+    const labelSize = measureLabelSize || outputLabelSize(size.width, size.height);
+    for (const o0 of list) {
+      const o = withLabelSize(o0, labelSize);
       if (flatten) {
         if (o.type === 'link') { await addAnnotation(doc, pages[i], pageRefs, o); continue; }
         if (o.type === 'redact') continue;

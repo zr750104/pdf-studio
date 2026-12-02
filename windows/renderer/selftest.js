@@ -513,6 +513,65 @@ async function tiffPixelTests() {
   }
 }
 
+/** 測定の数値の大きさ：画面では倍率に関係なく同じ見える大きさ、保存では用紙の大きさに合わせる */
+async function measureLabelTests() {
+  const sizes = async (bytes) => {
+    const pdf = await pdfjsLib.getDocument({ data: bytes, ...PDFJS_OPTS }).promise;
+    const tc = await (await pdf.getPage(1)).getTextContent();
+    const r = tc.items.filter((it) => /mm/.test(it.str)).map((it) => Math.round(Math.hypot(it.transform[0], it.transform[1]) * 10) / 10);
+    pdf.destroy();
+    return r;
+  };
+  const out = {};
+  for (const [name, w, h] of [['A0', 2384, 3370], ['A4', 595, 842]]) {
+    const d = await PL.PDFDocument.create();
+    d.addPage([w, h]);
+    await openBytes(await d.save(), { name: `label-${name}.pdf`, askPassword: async () => null });
+    await ready();
+    zoomTo(1);
+    scrollToPage(0, false);
+    await sleep(300);
+    await whenIdle();
+    setTool('measureDist');
+    const r = view.pages[0].div.getBoundingClientRect();
+    const vr = document.getElementById('viewer').getBoundingClientRect();
+    const sx = Math.max(r.left, vr.left) + 60, sy = Math.max(r.top, vr.top) + 120; // 画面に見えている所でドラッグ
+    await mouseDrag(sx, sy, sx + 300, sy);
+    await sleep(150);
+    const m = objs().find((o) => o.type === 'measure');
+    if (!m) log(`（${name}：測定ができていない。ページの位置 ${Math.round(r.left)},${Math.round(r.top)}、押した位置 ${Math.round(sx)},${Math.round(sy)}）`);
+    setTool('hand');
+    // 画面：倍率を変えても、数値の高さ（CSS 画素）がほぼ同じ
+    const hs = [];
+    for (const z of [0.25, 1, 3]) {
+      zoomTo(z);
+      await sleep(250);
+      await whenIdle();
+      hs.push(Math.round(document.querySelector(`#pages [data-id="${m?.id}"] [data-mlabel] rect, #pages [data-id="${m?.id}"] .mlabel rect`)?.getBoundingClientRect().height ?? -1));
+    }
+    out[name] = { hs, saved: await sizes(await buildOutput({ flatten: true, security: null })), bytes: await buildOutput({ security: null }) };
+    check(m && hs.every((v) => Math.abs(v - 18) <= 2), `${name}：測定の数値は倍率を変えても画面で同じ大きさ (高さ ${hs.join(', ')} 画素、倍率 0.25 / 1 / 3)`);
+  }
+  check(Math.abs(out.A0.saved[0] - 36) < 1.5 && Math.abs(out.A4.saved[0] - 9) < 0.5, `保存・印刷の数値は用紙に合わせる (A0 ${out.A0.saved[0]} pt、A4 ${out.A4.saved[0]} pt)`);
+  // 描くときだけの大きさは、保存する中身（開き直したときの注釈）に残らない
+  await openBytes(out.A0.bytes, { name: 'label-A0-saved.pdf', askPassword: async () => null });
+  await ready();
+  const back = objs().find((o) => o.type === 'measure');
+  check(back && back.labelSize == null, `保存した測定に、描くときだけの大きさが残らない (${back ? JSON.stringify(back.labelSize) : 'なし'})`);
+  // トリミングしたページは、見えている大きさで決める（A0 を A4 の大きさに切り取ったら 9 ポイント）
+  const [mx, my] = back ? [(back.points[0][0] + back.points[1][0]) / 2, (back.points[0][1] + back.points[1][1]) / 2] : [297, 421];
+  state.lib.getPage(0).setCropBox(mx - 297, my - 421, 595, 842); // 数値を中心に A4 の大きさで切り取る
+  const cropped = await sizes(await buildOutput({ flatten: true, security: null }));
+  check(Math.abs(cropped[0] - 9) < 0.5, `トリミングしたページの数値は、見えている用紙の大きさに合わせる (${cropped[0]} pt)`);
+  // 画面で高い倍率でも、数値の白い下地が文字に比べて大きくなりすぎない（余白も文字の大きさに合わせる）
+  zoomTo(8);
+  await sleep(300);
+  await whenIdle();
+  const lb = document.querySelector(`#pages [data-id="${back?.id}"] .mlabel rect`)?.getBoundingClientRect();
+  const tb = document.querySelector(`#pages [data-id="${back?.id}"] .mlabel text`)?.getBoundingClientRect();
+  check(lb && tb && lb.width < tb.width * 1.6 && Math.abs(lb.height - 18) <= 2, `倍率 800% でも数値の下地は文字に合った大きさ (下地 ${Math.round(lb?.width)}×${Math.round(lb?.height)}、文字の幅 ${Math.round(tb?.width)})`);
+}
+
 /** スクリーンショット：解像度固定・画面の表示のまま・回転とトリミング・注釈（ハイライトは乗算）・フォームの入力値・大きな図面 */
 async function snapshotTests() {
   const savedPrefs = F.snapshotPrefs();
@@ -2373,6 +2432,7 @@ export async function run() {
     if (only === 'overlay') { await overlayTests(); throw new Error('__only__'); }
     if (only === 'pageedit') { await pageEditTests(); throw new Error('__only__'); }
     if (only === 'snapshot') { await snapshotTests(); throw new Error('__only__'); }
+    if (only === 'measurelabel') { await measureLabelTests(); throw new Error('__only__'); }
     await layoutTests();
     await sharpTests();
     await tabTests();
@@ -2381,6 +2441,7 @@ export async function run() {
     await pageEditTests();
     await rotationTests();
     await measureTests();
+    await measureLabelTests();
     await snapshotTests();
     await tiffTests();
     await tiffPixelTests();
