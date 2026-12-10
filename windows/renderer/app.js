@@ -1,7 +1,7 @@
 // エントリーポイント：画面の初期化・メニュー/キーボードの振り分け
 import { startAutoTranslate, setLang, t } from './i18n.js';
 import { state, bus, hasDoc, undo, redo, setDirty, can, setBusyProbe } from './doc.js';
-import { initViewer, buildPages, view, setTool, zoomTo, scrollToPage, currentPage, stepPage, setLayout, select, removeObject, nudgeSelected, TOOLS, DEFAULT_TOOL, finishPoly, cancelPoly, undoPolyPoint, polyActive } from './viewer.js';
+import { initViewer, buildPages, view, setTool, zoomTo, scrollToPage, currentPage, stepPage, setLayout, select, removeObject, nudgeSelected, TOOLS, DEFAULT_TOOL, finishPoly, cancelPoly, undoPolyPoint, polyActive, whenIdle } from './viewer.js';
 import { initToolbar, initSidebar, initInspector, reloadSidebar, showSearchTab, updateZoomSelect, updateToolAvailability, outlineAction } from './panels.js';
 import * as F from './features.js';
 import { batchProcess } from './batch.js';
@@ -226,30 +226,45 @@ async function init() {
   bus.addEventListener('page-changed', reportView);
   bus.addEventListener('zoom-changed', reportView);
 
-  const init = await window.api.getInitial();
-  if (init?.error) toast(`開けませんでした: ${init.error}`, 5000);
-  else if (init?.bytes) {
-    await F.openHere(new Uint8Array(init.bytes), init.path, init.name);
-    // 開けなかった（パスワードのキャンセル・壊れたファイル）ときは、前回の続き・最近使ったファイルの対象から外す
-    if (!hasDoc()) window.api.docSource(null);
-    if (init.recovered) {
-      // 異常終了時の写しから復元した文書：保存していない状態で開き、元のファイルを知らせる（保存するときは保存先を聞く）
-      if (hasDoc()) {
-        if (init.source) window.api.docSource(init.source);
-        setDirty(true);
-        window.api.recoveryOpened();
-        toast('前回保存していなかった文書を復元しました。内容を確かめてから保存してください。', 6000);
+  try {
+    // 裏で描く順番が来たら、描き終えてから知らせ直す（main.js startWarm）
+    window.api.onWarmStart?.(() => whenIdle().then(() => { if (hasDoc() && !window.__restoringView) window.api.docFirstView?.(); }));
+    const init = await window.api.getInitial();
+    if (init?.error) toast(`開けませんでした: ${init.error}`, 5000);
+    else if (init?.bytes) {
+      await F.openHere(new Uint8Array(init.bytes), init.path, init.name);
+      // 開けなかった（パスワードのキャンセル・壊れたファイル）ときは、前回の続き・最近使ったファイルの対象から外す
+      if (!hasDoc()) window.api.docSource(null);
+      if (init.recovered) {
+        // 異常終了時の写しから復元した文書：保存していない状態で開き、元のファイルを知らせる（保存するときは保存先を聞く）
+        if (hasDoc()) {
+          if (init.source) window.api.docSource(init.source);
+          setDirty(true);
+          window.api.recoveryOpened();
+          toast('前回保存していなかった文書を復元しました。内容を確かめてから保存してください。', 6000);
+        }
+      } else if (!init.path && hasDoc() && !state.convertedOnly) setDirty(true); // TIFF を変換しただけのときは印をそのままにする
+      // 前のページ・倍率に戻すのを待つ間に、「PDF を開く」を出せるようにしておく（開けなかったとき用）
+      document.body.classList.add('welcome-ready');
+      if (init.view && hasDoc()) {
+        restoringView = true;
+        window.__restoringView = true; // 戻し終えて描けるまで、裏のタブを重ねておく（features.js logOpenTime）
+        try { await restoreView(init.view); } finally {
+          restoringView = false;
+          window.__restoringView = false;
+          // 戻したページを描き終えたら、裏のタブの準備を終える（logOpenTime が render-idle を待っている）
+          whenIdle().then(() => bus.dispatchEvent(new CustomEvent('render-idle')));
+        }
       }
-    } else if (!init.path && hasDoc() && !state.convertedOnly) setDirty(true); // TIFF を変換しただけのときは印をそのままにする
-    if (init.view && hasDoc()) {
-      restoringView = true;
-      try { await restoreView(init.view); } finally { restoringView = false; }
     }
+  } finally {
+    // 開くファイルがない・開けなかったと決まってから「PDF を開く」を出す（ファイル付きのタブで一瞬見えないように）
+    document.body.classList.add('welcome-ready');
   }
 }
 
 /** 前回の続き：前に見ていた倍率とページに戻す。
- *  後ろのタブは表示されるまで画面の大きさが 0 なので、ページが並んで大きさが付いてから戻す */
+ *  後ろのタブは、裏で重ねて描く順番が来るまで画面の大きさが 0 のことがあるので、ページが並んで大きさが付いてから戻す */
 async function restoreView(v) {
   const viewerEl = document.getElementById('viewer');
   const ok = () => view.pages.length > 0 && viewerEl.clientWidth > 0 && viewerEl.clientHeight > 0;

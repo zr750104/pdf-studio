@@ -18,6 +18,9 @@ protocol.registerSchemesAsPrivileged([
 const ROOT = __dirname;
 const PERFTEST = process.argv.includes('--perftest');
 const SELFTEST = process.argv.includes('--selftest') || PERFTEST;
+// 自動テストを分けて同時に流すとき（scripts/selftest-fast.js）：組ごとに設定の保存場所を分ける。
+// 単一起動の印は保存場所ごとなので、こうすると同時に起動できる
+if (SELFTEST && process.env.PDFSTUDIO_TEST_SHARD) app.setPath('userData', path.join(os.tmpdir(), `pdfstudio-test-userdata-${process.env.PDFSTUDIO_TEST_SHARD}`));
 const selftestQueue = { open: [], save: [], folder: [], message: [], askSave: [] };
 const fromQueue = (k) => (SELFTEST && selftestQueue[k].length ? { hit: true, v: selftestQueue[k].shift() } : { hit: false });
 // 自動テストは、ウィンドウを見えなくして裏で動かす（画面を占有せず、フォーカスも奪わない）。
@@ -168,9 +171,50 @@ function addTab(host, initial = null, { activate = true } = {}) {
   const test = SELFTEST && !testTabUsed ? (PERFTEST ? `?perftest=1${extra}` : `?selftest=1${only}`) : '';
   if (test) testTabUsed = true;
   wc.loadURL(`app://local/renderer/index.html${test}`);
+  // ファイルを開くタブは、最初のページが描けるまで裏でも処理を絞らない（裏で開いておき、タブを押したらすぐ見えるように）。
+  // 描けたら（または 30 秒で）元に戻す（タブが多いときに重くならないように）
+  // 開いている間は、表のタブの真下に同じ大きさで重ねて「見えている」扱いにする（layout の warming）。
+  // 隠した画面は Chromium が大きさを付けず描かないため、タブを押すまで描き始めなかった
+  // 同時に裏で描くのは WARM_MAX 個まで（前回の続きで多数のタブを開いても、表のタブが遅くならないように）。残りは順番待ち
+  if (initial) {
+    if (host.tabs.filter((t) => t.warming).length < WARM_MAX) startWarm(tab);
+    else tab.warmQueued = true;
+  }
   if (activate || !host.active) activateTab(host, tab);
   else { fillPanes(host); layout(host); }
   return tab;
+}
+
+const WARM_MAX = 2;
+
+/** 裏のタブを開いている間：処理を絞らず、表のタブの真下に重ねて描かせる（layout）。30 秒で必ず終える */
+function startWarm(tab) {
+  tab.warmQueued = false;
+  tab.warming = true;
+  tab.warmStart = Date.now();
+  if (!tab.wc.isDestroyed()) {
+    tab.wc.setBackgroundThrottling(false);
+    // 順番待ちだったタブは、もう開き終えて「描けた」の知らせを出し終えていることがあるので、描けたらもう一度知らせてもらう
+    if (tab.wc.getURL()) tab.wc.send('warm-start');
+  }
+  tab.warmTimer = setTimeout(() => endWarm(tab, 'timeout'), 30000);
+}
+
+/** 裏のタブの処理を絞らない期間を終える（最初のページが描けたとき・30 秒たったとき・閉じたとき） */
+function endWarm(tab, how = 'view') {
+  clearTimeout(tab.warmTimer);
+  tab.warmTimer = null;
+  tab.warmQueued = false;
+  if (!tab.warming) return;
+  tab.warming = false;
+  // 実機で確かめるための記録（ファイル名は書かない）：裏で描き終えるまでの時間・終わり方・そのとき表のタブだったか
+  if (!SELFTEST) updater.log('INFO', `tab warm: ${Date.now() - (tab.warmStart || Date.now())}ms (${how}), ${tab.shownNow ? 'front' : 'back'} tab`);
+  // 順番待ちの次のタブを始める
+  const next = tab.host?.tabs.find((t) => t.warmQueued && !t.wc.isDestroyed());
+  if (next) startWarm(next);
+  if (tab.host && !tab.host.win.isDestroyed()) layout(tab.host); // 裏のタブなら、ここで隠す
+  // 裏で動かす自動テストは、全タブ絞らない設定のまま（emulateFocusForTest）
+  if (!TEST_HIDDEN && !tab.wc.isDestroyed()) tab.wc.setBackgroundThrottling(true);
 }
 
 /** 裏で動かす自動テストでは、ウィンドウにフォーカスが無くても、画面はフォーカスがあるものとして動かす
@@ -314,15 +358,21 @@ function paneRects(host) {
 function layout(host) {
   if (!host || host.win.isDestroyed()) return;
   const rects = paneRects(host);
+  const under = (rects.find((r) => r.tab === host.active) || rects[0])?.rect;
+  let warming = false;
   for (const tab of host.tabs) {
     const hit = rects.find((r) => r.tab === tab);
     if (hit) tab.view.setBounds(hit.rect);
+    // 開いている途中の裏のタブ：表のタブの真下に同じ大きさで置き、見えている扱いのまま描かせる（下で表のタブを上に重ねる）
+    else if (tab.warming && under) { tab.view.setBounds(under); warming = true; }
     const was = tab.shownNow;
-    tab.view.setVisible(!!hit);
+    tab.view.setVisible(!!hit || (tab.warming && !!under));
     tab.shownNow = !!hit;
     // 隠れていた画面を出したら描き直しを促す
     if (hit && !was && !tab.wc.isDestroyed()) tab.wc.invalidate();
   }
+  // 表のタブ（並べて表示の各画面）を、開いている途中の裏のタブより上にする
+  if (warming) for (const r of rects) host.win.contentView.addChildView(r.tab.view);
   sendStrip(host, rects);
 }
 
@@ -462,6 +512,7 @@ function afterUnlink(host, keepWindow) {
 function destroyTab(tab, { keepWindow = false } = {}) {
   if (windows.get(tab.id) !== tab) return;
   windows.delete(tab.id);
+  if (tab.warming || tab.warmQueued) endWarm(tab, 'closed');
   clearRecovery(tab); // 閉じた（保存した・保存しないを選んだ）ので写しは要らない
   scheduleSession();
   const host = unlinkTab(tab);
@@ -1039,6 +1090,11 @@ ipcMain.on('doc-source', (e, p) => {
   }
   scheduleSession();
 });
+ipcMain.on('doc-first-view', (e) => {
+  const tab = windows.get(e.sender.id);
+  if (tab?.warmTimer) endWarm(tab);
+});
+
 ipcMain.on('doc-view', (e, v) => {
   const tab = entryFor(e);
   if (!tab || !v || typeof v !== 'object') return;
@@ -1297,6 +1353,11 @@ ipcMain.handle('selftest', async (e, cmd, arg) => {
     const h = entry.host;
     const t = arg.id != null ? tabOf(h, arg.id) : null;
     if (arg.do === 'new') return addTab(h, null, { activate: !!arg.activate }).id;
+    // ファイル付きのタブを裏に作る（表に出さない）
+    if (arg.do === 'warming') return h.tabs.filter((x) => x.warming).length;
+    // 複数のファイルを開くときと同じ流れ（1 つずつ表に出す）でタブを開く
+    if (arg.do === 'open-front') { openInHost(h, { bytes: Buffer.from(arg.bytes), name: arg.name || 'front.pdf' }); return h.tabs[h.tabs.length - 1]?.id; }
+    if (arg.do === 'open-bg') return addTab(h, { bytes: Buffer.from(arg.bytes), name: arg.name || 'bg.pdf' }, { activate: false }).id;
     if (arg.do === 'activate' && t) { activateTab(h, t); return true; }
     if (arg.do === 'close' && t) return await requestCloseTab(t);
     if (arg.do === 'force-close' && t) { destroyTab(t); return true; }

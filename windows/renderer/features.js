@@ -76,16 +76,24 @@ function logOpenTime(kind, bytes, t0) {
   const opened = Math.round(performance.now() - t0);
   const mb = ((bytes?.length || bytes?.byteLength || 0) / 1048576).toFixed(1);
   const pages = pageCount();
+  const hidden = document.hidden || document.getElementById('viewer')?.clientWidth === 0; // 裏のタブで開いたか
   let done = false;
   const finish = (how) => {
     if (done) return;
     done = true;
     bus.removeEventListener('render-idle', onIdle);
-    window.api.logInfo(`open timing: ${kind} ${mb}MB ${pages}p opened ${opened}ms, first view ${Math.round(performance.now() - t0)}ms (${how}), since start ${Math.round(performance.now())}ms`);
+    window.api.logInfo(`open timing: ${kind} ${mb}MB ${pages}p opened ${opened}ms, first view ${Math.round(performance.now() - t0)}ms (${how}), since start ${Math.round(performance.now())}ms, ${hidden ? 'background' : 'front'} tab`);
+    // 裏のタブの処理を絞らない期間を終える（main.js endWarm）
+    window.api.docFirstView?.();
   };
-  const onIdle = () => finish('idle');
+  // 裏のタブで幅がまだ 0 のとき（順番待ち）は、描けるようになってからの表示を待つ。
+  // 前のページ・倍率に戻す途中（app.js restoreView）は、戻し終えて描けるまで待つ
+  const onIdle = () => {
+    if (document.getElementById('viewer')?.clientWidth === 0 || window.__restoringView) return;
+    finish('idle');
+  };
   bus.addEventListener('render-idle', onIdle);
-  setTimeout(() => finish('timeout'), 20000);
+  setTimeout(() => finish('timeout'), 25000);
 }
 
 /** TIFF は PDF に変換して開く（保存するときは PDF として保存先を尋ねる） */

@@ -1,12 +1,13 @@
 {
   "name": "pdf-studio",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "vendor": "node scripts/vendor.js",
     "gen-icons": "node scripts/gen-icons.js",
     "test": "electron . --selftest",
+    "test:fast": "node scripts/selftest-fast.js",
     "perf": "electron . --perftest",
     "dist": "node scripts/vendor.js && electron-builder --win --x64",
     "release": "bash scripts/release.sh"

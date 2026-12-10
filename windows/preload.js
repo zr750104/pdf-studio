@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld('api', {
   // 最近使ったファイル・前回の続き・異常終了時の復元
   docSource: (p) => ipcRenderer.send('doc-source', p),
   docView: (v) => ipcRenderer.send('doc-view', v),
+  docFirstView: () => ipcRenderer.send('doc-first-view'),
+  onWarmStart: (cb) => ipcRenderer.on('warm-start', () => cb()),
   recentFiles: () => ipcRenderer.invoke('recent-files'),
   openRecent: (p) => ipcRenderer.invoke('open-recent', p),
   onRecentChanged: (cb) => ipcRenderer.on('recent-changed', () => cb()),

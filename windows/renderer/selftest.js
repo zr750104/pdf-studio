@@ -298,12 +298,15 @@ async function measureTests() {
   const ms = () => objs().filter((o) => o.type === 'measure');
   // 距離：画面で水平にドラッグ
   setTool('measureDist');
+  // 開いた直後・道具を切り替えた直後（書式バーが出て画面の高さが変わる）は、「幅に合わせる」がスクロールバーの出入りで
+  // 少し変わることがあるので、落ち着いてから測る（調べたいのは「ドラッグの途中で変わらない」こと）
+  for (let k = 0, last = -1; k < 20 && view.scale !== last; k++) { last = view.scale; await sleep(200); await whenIdle(); }
   const [x1, y1] = at(0, 0.2, 0.3), [x2] = at(0, 0.6, 0.3);
   const scaleBefore = view.scale;
   await mouseDrag(x1, y1, x2, y1);
   await sleep(150);
   const dist = ms()[0];
-  check(view.scale === scaleBefore, '操作の途中で倍率が変わらない（スクロールバーの出入りで合わせ直さない）');
+  check(view.scale === scaleBefore, `操作の途中で倍率が変わらない（スクロールバーの出入りで合わせ直さない） (${scaleBefore.toFixed(3)} → ${view.scale.toFixed(3)})`);
   const expectMm = ((x2 - x1) / view.scale) * 25.4 / 72;
   check(dist && dist.kind === 'distance' && Math.abs(measureValue(dist).value - expectMm) < 0.5, `距離の測定 (${dist && measureValue(dist).text}, 期待 ${expectMm.toFixed(1)} mm)`);
   // 距離の数値をつかんで動かす：数値だけが動き、線の端点と値はそのまま。元に戻すと戻る
@@ -1231,6 +1234,77 @@ async function wrapTests() {
   const again = view.pages[0].canvas;
   check(wasUnmounted && again && again === before, `戻ったページは描いた画像をそのまま使う (${again === before ? '再利用' : '描き直し'}、離れたときに解放: ${wasUnmounted})`);
   await whenIdle();
+}
+
+/** 裏で開いたタブ：表に出す前にページが描け、「PDF を開く」は出ない。開くファイルがないタブ・開けなかったタブでは出る */
+async function bgTabTests() {
+  await openBytes(await makeSample(), { name: 'front.pdf', askPassword: async () => null });
+  await ready();
+  const tab = (arg) => api.selftest('tab', arg);
+  const probe = (id) => tab({ do: 'eval', id, js: `JSON.stringify({ doc: document.body.classList.contains('has-doc'), welcome: getComputedStyle(document.getElementById('welcome')).display,
+    canvases: [...document.querySelectorAll('#pages canvas')].filter((c) => c.width > 0).length, w: document.getElementById('viewer').clientWidth })` }).then(JSON.parse);
+  // 開いている途中も含めて、「PDF を開く」が一度も見えないか（50ms ごとに見る）
+  const id = await tab({ do: 'open-bg', bytes: await makeSample(), name: 'bg.pdf' });
+  let seenWelcome = false, st = null;
+  for (let k = 0; k < 60; k++) {
+    await sleep(50);
+    try { st = await probe(id); } catch { continue; }
+    if (st.welcome !== 'none') seenWelcome = true;
+    if (st.doc && st.canvases >= 2) break;
+  }
+  check(st && st.doc && st.canvases >= 2 && st.w > 0 && !seenWelcome,
+    `裏で開いたタブは、表に出す前にページが描け、「PDF を開く」は出ない (${JSON.stringify(st)}、途中で見えた ${seenWelcome})`);
+  await tab({ do: 'force-close', id });
+  // まとめて 3 つ開くと、同時に裏で描くのは 2 つまでで、残りは順番に描く（最後には全部描ける）
+  const sample = await makeSample();
+  const ids = [];
+  for (let k = 0; k < 3; k++) ids.push(await tab({ do: 'open-bg', bytes: sample, name: `bg${k}.pdf` }));
+  const warmNow = await tab({ do: 'warming' });
+  let all = [];
+  for (let k = 0; k < 100; k++) {
+    await sleep(100);
+    all = [];
+    for (const x of ids) { try { all.push(await probe(x)); } catch { all.push(null); } }
+    if (all.every((a) => a && a.canvases >= 2)) break;
+  }
+  check(warmNow <= 2 && all.every((a) => a && a.canvases >= 2 && a.welcome === 'none'),
+    `まとめて開いても同時に裏で描くのは 2 つまでで、最後には全部描ける (始めに ${warmNow} 個、描けたタブ ${all.filter((a) => a?.canvases >= 2).length}/3)`);
+  for (const x of ids) await tab({ do: 'force-close', id: x });
+  // 複数のファイルをまとめて開いたときと同じ流れ（1 つずつ表に出す）：押していないタブも描け、「PDF を開く」は出ず、
+  // 裏で描く印は 30 秒を待たずに外れる
+  {
+    const fids = [];
+    let seen = false;
+    for (let k = 0; k < 4; k++) fids.push(await tab({ do: 'open-front', bytes: sample, name: `multi${k}.pdf` }));
+    let st2 = [], warm2 = -1;
+    for (let k = 0; k < 100; k++) {
+      await sleep(100);
+      st2 = [];
+      for (const x of fids) { try { const p = await probe(x); st2.push(p); if (p.welcome !== 'none') seen = true; } catch { st2.push(null); } }
+      warm2 = await tab({ do: 'warming' });
+      if (st2.every((a) => a && a.canvases >= 2) && warm2 === 0) break;
+    }
+    check(st2.every((a) => a && a.canvases >= 2) && warm2 === 0 && !seen,
+      `まとめて開くと、押していないタブも描け、裏で描く印もすぐ外れる (描けたタブ ${st2.filter((a) => a?.canvases >= 2).length}/4、裏で描いている ${warm2}、「PDF を開く」が見えた ${seen})`);
+    for (const x of fids) await tab({ do: 'force-close', id: x });
+    await tab({ do: 'activate', id: (await api.selftest('tabs')).self });
+  }
+  // 開くファイルがないタブ・開けなかったタブでは「PDF を開く」が出る
+  const empty = await tab({ do: 'new', activate: false });
+  await sleep(800);
+  const e1 = await probe(empty);
+  const broken = await tab({ do: 'open-bg', bytes: new TextEncoder().encode('%PDF-1.7 broken'), name: 'broken.pdf' });
+  let e2 = null;
+  // 開けなかったお知らせ（そのタブの中に出る）を閉じてから見る
+  for (let k = 0; k < 40; k++) {
+    await sleep(100);
+    try { await tab({ do: 'eval', id: broken, js: `document.querySelector('.backdrop .modal button')?.click(); true` }); e2 = await probe(broken); } catch { continue; }
+    if (e2.welcome !== 'none') break;
+  }
+  check(e1.welcome !== 'none' && e2?.welcome !== 'none' && !e2?.doc, `開くファイルがないタブ・開けなかったタブでは「PDF を開く」が出る (空 ${e1.welcome}、壊れたファイル ${e2?.welcome})`);
+  await tab({ do: 'force-close', id: empty });
+  await tab({ do: 'force-close', id: broken });
+  window.__askQueue = [];
 }
 
 /** テンキーの拡大・縮小と、タブ・並べて表示 */
@@ -2423,34 +2497,22 @@ export async function run() {
     const out = await api.selftest('outdir');
     await log(`出力先: ${out}`);
     await uiTests();
-    const only = new URLSearchParams(location.search).get('only');
-    if (only === 'tabs') { await tabTests(); throw new Error('__only__'); }
-    if (only === 'measure') { await measureTests(); throw new Error('__only__'); }
-    if (only === 'sharp') { await sharpTests(); throw new Error('__only__'); }
-    if (only === 'scan') { await scanFastTests(); throw new Error('__only__'); }
-    if (only === 'session') { await sessionTests(out); throw new Error('__only__'); }
-    if (only === 'overlay') { await overlayTests(); throw new Error('__only__'); }
-    if (only === 'pageedit') { await pageEditTests(); throw new Error('__only__'); }
-    if (only === 'snapshot') { await snapshotTests(); throw new Error('__only__'); }
-    if (only === 'measurelabel') { await measureLabelTests(); throw new Error('__only__'); }
-    await layoutTests();
-    await sharpTests();
-    await tabTests();
-    await sessionTests(out);
-    await overlayTests();
-    await pageEditTests();
-    await rotationTests();
-    await measureTests();
-    await measureLabelTests();
-    await snapshotTests();
-    await tiffTests();
-    await tiffPixelTests();
-    await scanFastTests();
-    await i18nTests();
-    await thaiPdfTests();
-    await linkTests();
-    await errorLogTests();
-    await batchTests();
+    // テストの組（PDFSTUDIO_ONLY にカンマ区切りで指定すると、その組だけ。main は下の大きなまとまり）。
+    // scripts/selftest-fast.js が組に分けて同時に流す
+    const GROUPS = {
+      layout: layoutTests, sharp: sharpTests, tabs: tabTests, bgtab: bgTabTests, session: () => sessionTests(out),
+      overlay: overlayTests, pageedit: pageEditTests, rotation: rotationTests, measure: measureTests, measurelabel: measureLabelTests,
+      snapshot: snapshotTests, tiff: tiffTests, tiffpixel: tiffPixelTests, scan: scanFastTests, i18n: i18nTests, thai: thaiPdfTests,
+      link: linkTests, errorlog: errorLogTests, batch: batchTests
+    };
+    const onlyParam = new URLSearchParams(location.search).get('only');
+    const list = onlyParam ? onlyParam.split(',').map((x) => x.trim()).filter(Boolean) : [...Object.keys(GROUPS), 'main'];
+    for (const g of list) {
+      if (g === 'main') continue;
+      if (!GROUPS[g]) { check(false, `テストの組の名前が違う (${g})`); continue; }
+      await GROUPS[g]();
+    }
+    if (!list.includes('main')) throw new Error('__only__');
 
     // 1. 開く
     await openBytes(await makeSample(), { name: 'sample.pdf', askPassword: async () => null });

@@ -40,6 +40,13 @@ Adobe Acrobat Pro の主要機能を備えた Windows 用 PDF エディタです
 
 新しい版の公開（開発者向け）: `package.json` の version を上げ、`release-notes.md` を書いてから `scripts/release.sh` を実行します（事前に `gh auth login`）。
 
+## 1.6.2 の変更点
+
+- 裏のタブを開いている間（最初のページが描けるまで、最長 30 秒）は、表のタブの真下に同じ大きさで重ねて「見えている」扱いにし、処理も絞らない（main.js addTab の warming・layout・endWarm、renderer の logOpenTime から doc-first-view）。隠した WebContentsView は Chromium が大きさを付けず描かないので、タブを押してから描き始めていた。描けたら隠して元の絞り方に戻す
+- 「PDF を開く」（#welcome）は、開くファイルがない・開けなかったと決まってから出す（body.welcome-ready）。ファイルを開くタブで一瞬見えていた
+- 自動テストを組（selftest.js の GROUPS）に分け、scripts/selftest-fast.js で 3 言語 × 4 組を同時に流す（約 19 分 → 約 1 分半）。組ごとに設定の保存場所を分ける（PDFSTUDIO_TEST_SHARD。単一起動の印が保存場所ごとのため）。同時に 7 つ以上だと重くなって待ち時間の短いテストが落ちる。測定のテストは、道具を切り替えた直後の「幅に合わせる」の合わせ直しが終わってから倍率を読む（前は単独で流すと落ちていた）
+- open timing の行に front / background tab を足した
+
 ## 1.6.1 の変更点
 
 - 測定の数値の大きさ（doc.js measureLabel の o.labelSize、描くときだけ withLabelSize で付ける。保存する中身からは addAnnotation で消す）。画面は MEASURE_SCREEN_PX（12 CSS 画素）÷ 倍率で、選択枠も同じ大きさで囲む。保存・印刷は outputLabelSize＝9 × √(用紙の面積 ÷ A4)（A4 以下は 9。用紙は CropBox＝トリミング後の見えている大きさ）。白い下地の左右の余白も文字の大きさ × 2/3。スクリーンショットは画面と同じ大きさ
@@ -294,7 +301,8 @@ Adobe Acrobat Pro の主要機能を備えた Windows 用 PDF エディタです
 npm install
 npm run vendor       # 実行に必要なライブラリを renderer/vendor にコピー
 npm start            # 起動
-npm test             # 自動テスト（electron . --selftest）
+npm run test:fast    # 自動テストを 3 言語 × 4 組に分けて同時に流す（約 1 分半。scripts/selftest-fast.js、同時に 6 つまで＝PDFSTUDIO_TEST_JOBS）
+npm test             # 自動テスト（electron . --selftest。1 言語を順に約 2 分。PDFSTUDIO_ONLY=measure,snapshot のように組を選べる）
 npm run perf         # 性能計測（electron . --perftest）
 npm run dist         # Windows 用インストーラー / zip を dist/ に作成
 ```

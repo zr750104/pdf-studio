@@ -1,20 +1,17 @@
-## PDF Studio 1.6.1
+## PDF Studio 1.6.2
 
-- 測定の数値が小さすぎて読めなかったのを直しました。画面では、拡大・縮小しても数値がいつも同じ見える大きさで表示されます（大きな図面を全体表示しても読めます）
-- 保存・印刷した PDF では、用紙の大きさに合わせて数値を大きくします（A4 以下はこれまでどおり 9 ポイント、A3 で約 13、A0 で約 36 ポイント）。ほかのアプリで開いても読めます
-- スクリーンショットでは、画面と同じ大きさの数値が写ります
+- 複数の PDF をまとめて開いたとき、後ろのタブはタブを押してから表示を始めていたのを直しました。後ろのタブも裏で開いて最初のページまで描いておくので、タブを押すとすぐに見えます
+- ファイルを開くタブで、「PDF を開く」の画面が一瞬見えていたのを直しました
 
-**インストール版**：`PDF-Studio-Setup-1.6.1.exe` をダウンロードし、PDF Studio を閉じてから実行してください。
-**インストール不要版**：`PDF-Studio-1.6.1-win.zip` をダウンロードして展開し、中の `PDF Studio.exe` を起動してください。
-
----
-
-- Fixed measurement values being too small to read. On screen, values now always appear at the same size, whatever the zoom (readable even when a large drawing is shown in full).
-- In saved and printed PDFs, values are made larger on larger paper (9 pt on A4 and smaller as before, about 13 pt on A3, about 36 pt on A0), so they are readable in other apps too.
-- Screenshots show the values at the same size as on screen.
+**インストール版**：`PDF-Studio-Setup-1.6.2.exe` をダウンロードし、PDF Studio を閉じてから実行してください。
+**インストール不要版**：`PDF-Studio-1.6.2-win.zip` をダウンロードして展開し、中の `PDF Studio.exe` を起動してください。
 
 ---
 
-- แก้ไขค่าการวัดที่เล็กเกินไปจนอ่านไม่ได้ บนหน้าจอ ค่าจะแสดงในขนาดเท่าเดิมเสมอไม่ว่าจะซูมเท่าใด (อ่านได้แม้แสดงแบบแปลนขนาดใหญ่ทั้งแผ่น)
-- ใน PDF ที่บันทึกหรือพิมพ์ ค่าจะใหญ่ขึ้นตามขนาดกระดาษ (A4 หรือเล็กกว่า 9 pt เหมือนเดิม, A3 ประมาณ 13 pt, A0 ประมาณ 36 pt) จึงอ่านได้ในแอปอื่นด้วย
-- ภาพหน้าจอจะแสดงค่าในขนาดเดียวกับบนหน้าจอ
+- When opening several PDFs at once, tabs in the back only started displaying after you clicked them. Back tabs are now opened and their first page drawn in the background, so they appear right away when clicked.
+- Fixed the "Open PDF" screen briefly showing in tabs that are opening a file.
+
+---
+
+- เมื่อเปิด PDF หลายไฟล์พร้อมกัน แท็บด้านหลังจะเริ่มแสดงผลหลังจากคลิกแท็บเท่านั้น ตอนนี้แท็บด้านหลังจะเปิดและวาดหน้าแรกไว้ล่วงหน้า จึงแสดงทันทีเมื่อคลิก
+- แก้ไขหน้าจอ "เปิด PDF" ที่แสดงขึ้นชั่วขณะในแท็บที่กำลังเปิดไฟล์

@@ -156,6 +156,8 @@ body:not(.has-doc) #sidebar { display: none; }
 }
 #welcome { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 body.has-doc #welcome { display: none; }
+/* ファイルを開くタブで「PDF を開く」が一瞬見えないよう、開くファイルがない（開けなかった）と決まるまで出さない（app.js welcome-ready） */
+body:not(.welcome-ready) #welcome { display: none; }
 .welcome-box { text-align: center; max-width: 520px; padding: 40px; }
 .welcome-box h1 { font-size: 34px; margin: 0 0 8px; color: var(--accent); }
 .welcome-box p { color: var(--muted); }
