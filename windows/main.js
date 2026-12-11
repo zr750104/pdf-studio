@@ -171,8 +171,8 @@ function addTab(host, initial = null, { activate = true } = {}) {
   const test = SELFTEST && !testTabUsed ? (PERFTEST ? `?perftest=1${extra}` : `?selftest=1${only}`) : '';
   if (test) testTabUsed = true;
   wc.loadURL(`app://local/renderer/index.html${test}`);
-  // ファイルを開くタブは、最初のページが描けるまで裏でも処理を絞らない（裏で開いておき、タブを押したらすぐ見えるように）。
-  // 描けたら（または 30 秒で）元に戻す（タブが多いときに重くならないように）
+  // ファイルを開くタブは、最初のページが描けるまで裏でも描かせる（裏で開いておき、タブを押したらすぐ見えるように）。
+  // 描けたら（または 30 秒で）隠す（タブが多いときに重くならないように）
   // 開いている間は、表のタブの真下に同じ大きさで重ねて「見えている」扱いにする（layout の warming）。
   // 隠した画面は Chromium が大きさを付けず描かないため、タブを押すまで描き始めなかった
   // 同時に裏で描くのは WARM_MAX 個まで（前回の続きで多数のタブを開いても、表のタブが遅くならないように）。残りは順番待ち
@@ -187,20 +187,20 @@ function addTab(host, initial = null, { activate = true } = {}) {
 
 const WARM_MAX = 2;
 
-/** 裏のタブを開いている間：処理を絞らず、表のタブの真下に重ねて描かせる（layout）。30 秒で必ず終える */
+/** 裏のタブを開いている間：表のタブの真下に重ねて「見えている」扱いで描かせる（layout）。30 秒で必ず終える */
 function startWarm(tab) {
   tab.warmQueued = false;
   tab.warming = true;
   tab.warmStart = Date.now();
+  // 処理を絞る設定（setBackgroundThrottling）には触らない。Windows では true に戻したとき、表に出ているタブの画面が消えた（1.7.0 まで）
   if (!tab.wc.isDestroyed()) {
-    tab.wc.setBackgroundThrottling(false);
     // 順番待ちだったタブは、もう開き終えて「描けた」の知らせを出し終えていることがあるので、描けたらもう一度知らせてもらう
     if (tab.wc.getURL()) tab.wc.send('warm-start');
   }
   tab.warmTimer = setTimeout(() => endWarm(tab, 'timeout'), 30000);
 }
 
-/** 裏のタブの処理を絞らない期間を終える（最初のページが描けたとき・30 秒たったとき・閉じたとき） */
+/** 裏のタブを描かせる期間を終える（最初のページが描けたとき・30 秒たったとき・閉じたとき） */
 function endWarm(tab, how = 'view') {
   clearTimeout(tab.warmTimer);
   tab.warmTimer = null;
@@ -213,8 +213,14 @@ function endWarm(tab, how = 'view') {
   const next = tab.host?.tabs.find((t) => t.warmQueued && !t.wc.isDestroyed());
   if (next) startWarm(next);
   if (tab.host && !tab.host.win.isDestroyed()) layout(tab.host); // 裏のタブなら、ここで隠す
-  // 裏で動かす自動テストは、全タブ絞らない設定のまま（emulateFocusForTest）
-  if (!TEST_HIDDEN && !tab.wc.isDestroyed()) tab.wc.setBackgroundThrottling(true);
+  // 実機で確かめるための記録（ファイル名は書かない）：描けた 2 秒後に、表のタブの画面が置かれているか
+  if (!SELFTEST && how === 'view') setTimeout(() => {
+    const h = tab.host;
+    if (!h || h.win.isDestroyed() || tab.wc.isDestroyed() || !h.tabs.includes(tab)) return;
+    const b = tab.view.getBounds();
+    const idx = h.win.contentView.children.indexOf(tab.view);
+    updater.log('INFO', `tab after warm: ${b.width}x${b.height}+${b.x}+${b.y} shown=${!!tab.shownNow} active=${h.active === tab} tabs=${h.tabs.length} index=${idx}/${h.win.contentView.children.length} win=${h.win.isVisible() ? 'visible' : 'hidden'}`);
+  }, 2000);
 }
 
 /** 裏で動かす自動テストでは、ウィンドウにフォーカスが無くても、画面はフォーカスがあるものとして動かす

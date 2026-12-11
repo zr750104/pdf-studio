@@ -40,6 +40,12 @@ Adobe Acrobat Pro の主要機能を備えた Windows 用 PDF エディタです
 
 新しい版の公開（開発者向け）: `package.json` の version を上げ、`release-notes.md` を書いてから `scripts/release.sh` を実行します（事前に `gh auth login`）。
 
+## 1.7.1 の変更点
+
+- 1.6.2 で入れた setBackgroundThrottling の切り替え（裏のタブを描く間は false、描けたら true）をやめた。Windows で、描けた直後（endWarm の時刻）に表のタブの画面（ツールバーも含む WebContentsView 全体）が消え、タブの帯の下地の色（#151515）が見えた（renderer は落ちていない）。そのとき変わるのはこの切り替えだけなので、原因とみてやめた（Electron 38 の setBackgroundThrottling は、ウィンドウ全体の描画の絞りと、画面を隠してよいか（disable_hidden_）も切り替える）。実機での確認待ち。裏のタブは layout の warming（表のタブの真下に置いて見えている扱い）だけで描かせる。自動テストは全タブ false のまま流すため、この切り替えは試せていなかった
+- 確かめるための記録：endWarm（描けた）の 2 秒後に updater.log へ `tab after warm:` 行（画面の大きさと位置・表か・操作中か・タブ数・重なり順・ウィンドウが見えているか。ファイル名なし）
+- 前と違い、ウィンドウが最小化中などで隠れていると、裏のタブは描けたの知らせが来ず 30 秒で終わる（ふつうの使い方では影響は小さい）
+
 ## 1.7.0 の変更点
 
 - 添付のボタン（ツールバーのクリップ。renderer/panels.js attachButton、features.js prepareAttach / startAttachDrag、main.js attach-file / attach-drag）：ボタンをメールの画面へドラッグすると、Electron の startDrag でファイルを渡す。変更がなければ main の tab.path（元のファイル）の写し、未保存の変更があれば buildOutput（保存と同じ形）を、同じ名前で一時フォルダー（tmp/pdfstudio-attach/日時-乱数/）に置いて渡す。元のファイルそのものは渡さない（ドラッグは「移動」も許すので、フォルダーに落とすと元のファイルが動くおそれ）。名前は 100 文字まで。使わなかった前の写しは作り直すときに消す。渡せなかったら画面で知らせて用意し直す。drop は await の前にファイルの一覧を取る（待つと dataTransfer が空になる）。テストはデバッガーの Input.dispatchDragEvent で本物に近いドロップも試す。ドラッグは始まった瞬間にファイルが要るので、ボタンにマウスを乗せた・押した時点で用意する（editVersion・objectsVersion が同じなら作り直さない）。渡すのは一時フォルダーの中だけ（attachAllowed）。自分のウィンドウに落とされたら開かない（attach-is-own）。一時フォルダーは次の起動で 1 日より古いものを消す。updater.log に attach: 行（元か写しか・大きさ・時間、ファイル名なし）
