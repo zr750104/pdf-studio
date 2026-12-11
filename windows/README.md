@@ -40,6 +40,11 @@ Adobe Acrobat Pro の主要機能を備えた Windows 用 PDF エディタです
 
 新しい版の公開（開発者向け）: `package.json` の version を上げ、`release-notes.md` を書いてから `scripts/release.sh` を実行します（事前に `gh auth login`）。
 
+## 1.7.0 の変更点
+
+- 添付のボタン（ツールバーのクリップ。renderer/panels.js attachButton、features.js prepareAttach / startAttachDrag、main.js attach-file / attach-drag）：ボタンをメールの画面へドラッグすると、Electron の startDrag でファイルを渡す。変更がなければ main の tab.path（元のファイル）の写し、未保存の変更があれば buildOutput（保存と同じ形）を、同じ名前で一時フォルダー（tmp/pdfstudio-attach/日時-乱数/）に置いて渡す。元のファイルそのものは渡さない（ドラッグは「移動」も許すので、フォルダーに落とすと元のファイルが動くおそれ）。名前は 100 文字まで。使わなかった前の写しは作り直すときに消す。渡せなかったら画面で知らせて用意し直す。drop は await の前にファイルの一覧を取る（待つと dataTransfer が空になる）。テストはデバッガーの Input.dispatchDragEvent で本物に近いドロップも試す。ドラッグは始まった瞬間にファイルが要るので、ボタンにマウスを乗せた・押した時点で用意する（editVersion・objectsVersion が同じなら作り直さない）。渡すのは一時フォルダーの中だけ（attachAllowed）。自分のウィンドウに落とされたら開かない（attach-is-own）。一時フォルダーは次の起動で 1 日より古いものを消す。updater.log に attach: 行（元か写しか・大きさ・時間、ファイル名なし）
+- 押して「ファイルをコピー」（貼り付けで添付）は作っていない：Electron 38 の clipboard.writeBuffer は名前で登録した独自の形式になり、Windows の標準の CF_HDROP にならないため（ネイティブモジュールなら可能性あり、未確認）
+
 ## 1.6.2 の変更点
 
 - 裏のタブを開いている間（最初のページが描けるまで、最長 30 秒）は、表のタブの真下に同じ大きさで重ねて「見えている」扱いにし、処理も絞らない（main.js addTab の warming・layout・endWarm、renderer の logOpenTime から doc-first-view）。隠した WebContentsView は Chromium が大きさを付けず描かないので、タブを押してから描き始めていた。描けたら隠して元の絞り方に戻す

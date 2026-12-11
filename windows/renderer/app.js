@@ -180,8 +180,12 @@ async function init() {
     e.preventDefault();
     if (modalOpen()) return;
     // 先頭だけ読んで形式を見分け、開ける・PDF にできるファイルだけ全部読む（大きな動画などを丸ごと読まないように）
+    // 落とされたファイルの一覧は、待つ前に取っておく（drop の処理が終わると dataTransfer は空になる）
+    const dropped = [...e.dataTransfer.files];
+    // 添付のボタンから出したドラッグが自分のウィンドウに落とされたときは、開かない
+    if (await window.api.attachIsOwn(dropped.map((f) => window.api.pathForFile(f)))) return;
     const files = [];
-    for (const f of [...e.dataTransfer.files]) {
+    for (const f of dropped) {
       try {
         const head = new Uint8Array(await f.slice(0, 4097).arrayBuffer());
         // TIFF は元のファイルの場所も渡す（場所が分かれば、見ただけで閉じるときに保存を確かめない）

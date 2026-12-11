@@ -663,7 +663,12 @@
   "解像度を固定": "Fixed resolution",
   "解像度": "Resolution",
   "（固定しないときは画面の表示のまま）": "(when not fixed: as shown on screen)",
-  "固定しないときは、画面に見えている細かさのまま画像にします": "When not fixed, the image has the same detail as shown on screen"
+  "固定しないときは、画面に見えている細かさのまま画像にします": "When not fixed, the image has the same detail as shown on screen",
+  "添付": "Attach",
+  "添付（このボタンをメールの画面へドラッグ）": "Attach (drag this button onto an email)",
+  "添付するファイルを用意しています。少し待ってからもう一度ドラッグしてください": "Preparing the file to attach. Wait a moment, then drag again.",
+  "このボタンをメールの画面へドラッグすると、ファイルを添付できます": "Drag this button onto an email to attach the file.",
+  "添付するファイルを用意できませんでした": "Could not prepare the file to attach"
  },
  "patterns": [
   [

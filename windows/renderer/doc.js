@@ -50,6 +50,7 @@ export const pageCount = () => state.pageIds.length;
  */
 export function setDirty(d = true, { converted = false } = {}) {
   state.dirty = d;
+  if (d) state.editVersion = (state.editVersion || 0) + 1; // 変更の回数（添付用の一時ファイルを作り直すかの判断に使う）
   state.convertedOnly = d && converted;
   if (d && !converted) scheduleRecovery(); else { clearTimeout(recovery.timer); recovery.timer = null; }
   window.api.setDirty(d, state.convertedOnly);

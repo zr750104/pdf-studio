@@ -1339,6 +1339,94 @@ ipcMain.handle('open-path-new-window', async (e, p) => openPath(p));
 
 ipcMain.handle('show-in-folder', async (e, p) => { if (!SELFTEST) shell.showItemInFolder(p); });
 
+// ---------------------------------------------------------------- 添付（Outlook などへ）
+// ツールバーのクリップのボタン：ドラッグでファイルを渡す（Outlook のメールに落とすと添付）。
+// ファイルをクリップボードに載せる（貼り付けで添付）方法は Electron 38 にない（writeBuffer は標準の CF_HDROP にならない）ので作っていない。
+// 変更がなければディスクの元のファイル、未保存の変更があれば今の内容を同じ名前の一時ファイルにして渡す。
+// 一時ファイルは渡した直後に消すと受け取る側が読めないことがあるので、次の起動で 1 日より古いものを消す
+const ATTACH_DIR = () => path.join(process.env.PDFSTUDIO_TEST_OUT && SELFTEST ? process.env.PDFSTUDIO_TEST_OUT : os.tmpdir(), 'pdfstudio-attach');
+let ownDrag = null; // 自分が出したドラッグのファイル（自分のウィンドウに落とされても開かない）
+let lastAttach = null; // 自動テスト用：最後に渡した（はずの）ファイル
+
+function cleanAttachDir() {
+  try {
+    for (const d of fs.readdirSync(ATTACH_DIR())) {
+      const p = path.join(ATTACH_DIR(), d);
+      try { if (Date.now() - fs.statSync(p).mtimeMs > 24 * 3600e3) fs.rmSync(p, { recursive: true, force: true }); } catch { /* 使用中などは次回 */ }
+    }
+  } catch { /* フォルダーがなければ何もしない */ }
+}
+
+/** 渡してよいファイルか：添付用の一時フォルダーの中だけ（画面側から任意のファイルを渡させない）。
+ *  元のファイルそのものは渡さない：ドラッグは「移動」も許すので、フォルダーに落とすと元のファイルが動いてしまうため */
+function attachAllowed(tab, p) {
+  if (!p || !tab) return false;
+  return path.resolve(p).startsWith(path.resolve(ATTACH_DIR()) + path.sep);
+}
+
+/** 添付用の写しを同じ名前で一時フォルダーに置く。src があればそのファイルを写し、なければ bytes を書く */
+function writeAttachCopy(tab, rawName, { src = null, bytes = null }) {
+  // Windows で使えない文字を直し、毎回別のフォルダーに置く（同じ名前のまま、前に渡したものを上書きしない）。
+  // 長すぎるとパス全体が 260 文字を超えて受け取れないことがあるので、名前は 100 文字まで（文字の途中で切らない）
+  let name = String(rawName || 'document.pdf').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim() || 'document.pdf';
+  const ext0 = (name.match(/\.[A-Za-z0-9]{1,5}$/) || [''])[0];
+  if ([...name].length > 100) name = [...name.slice(0, name.length - ext0.length)].slice(0, 100 - ext0.length).join('') + ext0;
+  if (!ext0) name += src ? path.extname(src) : '.pdf';
+  // そのタブで前に作って、まだドラッグに使っていない写しは消す（編集のたびに増え続けないように）
+  if (tab.attachDir && !tab.attachDragged) { try { fs.rmSync(tab.attachDir, { recursive: true, force: true }); } catch { /* 使用中なら次の起動で */ } }
+  const dir = path.join(ATTACH_DIR(), `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`);
+  fs.mkdirSync(dir, { recursive: true });
+  tab.attachDir = dir;
+  tab.attachDragged = false;
+  const p = path.join(dir, name);
+  if (src) fs.copyFileSync(src, p); else fs.writeFileSync(p, Buffer.from(bytes));
+  return p;
+}
+
+/** 渡すファイルを用意する。bytes がなければ元のファイル（変更なし）の写し、あれば今の内容。どちらも同じ名前の一時ファイル */
+ipcMain.handle('attach-file', async (e, arg) => {
+  const tab = windows.get(e.sender.id);
+  if (!tab) return null;
+  const t0 = Date.now();
+  if (!arg?.bytes) {
+    if (!tab.path || !fs.existsSync(tab.path)) return null;
+    const p = writeAttachCopy(tab, path.basename(tab.path), { src: tab.path });
+    if (!SELFTEST) updater.log('INFO', `attach: original ${(fs.statSync(p).size / 1048576).toFixed(1)}MB ${Date.now() - t0}ms`);
+    return { path: p, kind: 'original' };
+  }
+  const p = writeAttachCopy(tab, arg.name, { bytes: arg.bytes });
+  if (!SELFTEST) updater.log('INFO', `attach: current ${(arg.bytes.byteLength / 1048576).toFixed(1)}MB ${Date.now() - t0}ms`);
+  return { path: p, kind: 'copy' };
+});
+
+/** ドラッグを始める（画面の dragstart から）。渡せないときは false（画面で知らせて用意し直す）。自動テストでは本物のドラッグは始めない */
+ipcMain.handle('attach-drag', (e, p) => {
+  const tab = windows.get(e.sender.id);
+  if (!attachAllowed(tab, p) || !fs.existsSync(p)) { updater.log('WARN', 'attach drag: refused'); return false; }
+  const icon = nativeImage.createFromPath(path.join(ROOT, 'assets', 'icon.png')).resize({ width: 32, height: 32 });
+  lastAttach = { how: 'drag', path: p, icon: !icon.isEmpty() };
+  ownDrag = path.resolve(p);
+  // ドラッグに使った写しは、受け取った側が読むかもしれないので消さない（次の起動で 1 日より古いものを消す）
+  if (tab.attachDir && path.resolve(p).startsWith(path.resolve(tab.attachDir) + path.sep)) tab.attachDragged = true;
+  setTimeout(() => { ownDrag = null; }, 3000);
+  if (SELFTEST) return true;
+  try {
+    updater.log('INFO', 'attach drag: start');
+    e.sender.startDrag({ file: p, icon });
+    return true;
+  } catch (err) {
+    updater.log('WARN', `attach drag: ${err.message}`);
+    return false;
+  }
+});
+
+ipcMain.handle('attach-test', (e, p) => {
+  if (!SELFTEST) return null;
+  if (p && path.resolve(p).startsWith(path.resolve(ATTACH_DIR()) + path.sep)) return fs.readFileSync(p);
+  return lastAttach;
+});
+ipcMain.handle('attach-is-own', (e, paths) => !!ownDrag && (paths || []).some((x) => x && path.resolve(x) === ownDrag));
+
 // 自動テスト用（--selftest 起動時のみ有効）
 ipcMain.handle('selftest', async (e, cmd, arg) => {
   if (!SELFTEST) return null;
@@ -1354,6 +1442,14 @@ ipcMain.handle('selftest', async (e, cmd, arg) => {
     const t = arg.id != null ? tabOf(h, arg.id) : null;
     if (arg.do === 'new') return addTab(h, null, { activate: !!arg.activate }).id;
     // ファイル付きのタブを裏に作る（表に出さない）
+    // 本物に近いドロップ（デバッガーの Input.dispatchDragEvent でファイルを落とす）
+    if (arg.do === 'real-drop' && t) {
+      const dbg = t.wc.debugger;
+      if (!dbg.isAttached()) dbg.attach('1.3');
+      const data = { items: [], files: arg.paths, dragOperationsMask: 1 };
+      for (const type of ['dragEnter', 'dragOver', 'drop']) await dbg.sendCommand('Input.dispatchDragEvent', { type, x: arg.x, y: arg.y, data });
+      return true;
+    }
     if (arg.do === 'warming') return h.tabs.filter((x) => x.warming).length;
     // 複数のファイルを開くときと同じ流れ（1 つずつ表に出す）でタブを開く
     if (arg.do === 'open-front') { openInHost(h, { bytes: Buffer.from(arg.bytes), name: arg.name || 'front.pdf' }); return h.tabs[h.tabs.length - 1]?.id; }
@@ -1714,6 +1810,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    cleanAttachDir();
     // 途中で失敗しても、起動中の印が残らないようにする（残ると前回の続きの記録が止まったままになる）
     try {
     protocol.handle('app', (req) => {

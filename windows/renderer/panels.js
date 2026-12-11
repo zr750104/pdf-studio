@@ -8,11 +8,22 @@ import { $, $$, el, toast, promptText, confirmBox } from './util.js';
 import { ICONS } from './icons.js';
 import { t } from './i18n.js';
 import { scanInfo, scanAvailable, renderScan, drawScan, scanTarget } from './scanpages.js';
-import { SNAPSHOT_DPIS, snapshotPrefs, setSnapshotPrefs } from './features.js';
+import { SNAPSHOT_DPIS, snapshotPrefs, setSnapshotPrefs, prepareAttach, startAttachDrag, attachHint } from './features.js';
 
 const icon = (name, cls = '') => el('span', { class: `icon ${cls}`, html: ICONS[name] || '' });
 
 // ---------------------------------------------------------------- ツールバー
+
+/** 添付のボタン：メールなどへドラッグで添付。押すとドラッグの仕方を知らせる（features.js prepareAttach） */
+function attachButton() {
+  const b = el('button', { class: 'tb', id: 'tb-attach', draggable: 'true', title: '添付（このボタンをメールの画面へドラッグ）',
+    onclick: () => attachHint(), ondragstart: (e) => startAttachDrag(e) }, icon('paperclip'), el('span', { class: 'tb-label' }, '添付'));
+  // ドラッグは始まった瞬間にファイルが要るので、マウスを乗せた・押した時点で用意しておく
+  const prep = () => { if (hasDoc()) prepareAttach()?.catch(() => {}); };
+  b.addEventListener('pointerenter', prep);
+  b.addEventListener('pointerdown', prep);
+  return b;
+}
 
 export function initToolbar(run) {
   const bar = $('#toolbar');
@@ -21,7 +32,7 @@ export function initToolbar(run) {
   const sep = () => el('div', { class: 'sep' });
 
   bar.append(btn('panel-left', 'サイドバー (F4)', 'toggle-sidebar'), sep(),
-    btn('folder-open', '開く (Ctrl+O)', 'open'), btn('save', '保存 (Ctrl+S)', 'save'), btn('printer', '印刷 (Ctrl+P)', 'print'),
+    btn('folder-open', '開く (Ctrl+O)', 'open'), btn('save', '保存 (Ctrl+S)', 'save'), btn('printer', '印刷 (Ctrl+P)', 'print'), attachButton(),
     btn('undo-2', '元に戻す (Ctrl+Z)', 'undo'), btn('redo-2', 'やり直し (Ctrl+Y)', 'redo'), sep());
 
   for (const [gi, group] of TOOL_GROUPS.entries()) {

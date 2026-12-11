@@ -526,6 +526,68 @@ export async function renderToCanvas(pdf, index, dpi, { rotate = true, annotatio
   return { canvas: c, vp };
 }
 
+// ---------------------------------------------------------------- 添付（Outlook などへ）
+// 変更がなければディスクの元のファイルの写し、未保存の変更があれば今の内容（注釈込み・保存と同じ形）を、同じ名前の一時ファイルにして渡す
+// （元のファイルそのものは渡さない：ドラッグは「移動」も許すので、フォルダーに落とすと元のファイルが動いてしまう）。
+// ドラッグは始まった瞬間にファイルができている必要があるので、ボタンにマウスを乗せた・押した時点で用意しておく
+
+let attachPrep = null; // { key, promise, result }
+// 注釈・ページ・文書の入れ替えも数える（setDirty を通らない変更や、同じ名前の別の文書でも作り直すように）
+for (const ev of ['objects-changed', 'doc-changed', 'doc-opened']) bus.addEventListener(ev, () => { state.objectsVersion = (state.objectsVersion || 0) + 1; });
+// 保存先（state.path）も含める：変更なしで別の場所へ保存し直したとき、前の場所のファイルを渡さないように
+const attachKey = () => `${state.pdf ? state.name : ''}:${state.path || ''}:${state.dirty ? 1 : 0}:${state.editVersion || 0}:${state.objectsVersion || 0}`;
+
+/** 添付するファイルを用意する（同じ編集の時点なら作り直さない）。{ path, kind: 'original' | 'copy' } か null */
+export function prepareAttach() {
+  if (!hasDoc()) return null;
+  const key = attachKey();
+  if (attachPrep?.key === key) return attachPrep.promise;
+  const prep = { key, result: null, error: null };
+  prep.promise = (async () => {
+    // 変更なしで元のファイルがあれば、それを渡す（なければ今の内容で作る）
+    if (!state.dirty) {
+      const r = await window.api.attachFile({});
+      if (r) return r;
+    }
+    const bytes = await buildOutput();
+    return window.api.attachFile({ bytes, name: state.name });
+  })().then((r) => { prep.result = r; prep.done = true; return r; }, (e) => { prep.error = e; prep.done = true; throw e; });
+  attachPrep = prep;
+  return prep.promise;
+}
+
+/** ドラッグの始まり（dragstart の中で呼ぶ）。用意ができていなければ知らせて、次のドラッグまでに用意する */
+export function startAttachDrag(ev) {
+  ev.preventDefault();
+  if (!requireDoc()) return;
+  const cur = attachPrep?.key === attachKey() ? attachPrep : null;
+  if (cur?.result) {
+    // 渡せなかったら（写しが消えていた・場所が違うなど）、知らせて用意し直す
+    window.api.attachDrag(cur.result.path).then((ok) => {
+      if (ok) return;
+      if (attachPrep === cur) attachPrep = null;
+      prepareAttach()?.catch(() => {});
+      toast('添付するファイルを用意し直しています。少し待ってからもう一度ドラッグしてください');
+    });
+    return;
+  }
+  // 用意に失敗していたら、そう知らせる（次に押す・乗せたときにもう一度用意する）
+  if (cur?.error || (cur && cur.result === null && cur.done)) {
+    attachPrep = null;
+    alertBox('添付するファイルを用意できませんでした', cur.error?.message || '');
+    return;
+  }
+  prepareAttach()?.catch(() => {});
+  toast('添付するファイルを用意しています。少し待ってからもう一度ドラッグしてください');
+}
+
+/** 押したとき：ドラッグの仕方を知らせる（ファイルをクリップボードに載せる方法は今の Electron にないため、コピーは作っていない） */
+export function attachHint() {
+  if (!requireDoc()) return;
+  prepareAttach()?.catch(() => {});
+  toast('このボタンをメールの画面へドラッグすると、ファイルを添付できます', 4000);
+}
+
 // ---------------------------------------------------------------- スクリーンショット
 
 /** 解像度固定モードで選べる解像度 (dpi) */

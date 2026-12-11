@@ -16,7 +16,7 @@ const ELECTRON = require(path.join(ROOT, 'node_modules', 'electron'));
  * 3 言語とも全部のテストを流す。スクリーンショット（クリップボードを使う）は日本語の組だけ
  */
 const GROUPS = [
-  { key: 'a', only: 'layout,sharp,tabs,bgtab' },
+  { key: 'a', only: 'layout,sharp,tabs,bgtab,attach' },
   { key: 'b', only: 'session' },
   { key: 'c', only: 'overlay,pageedit,rotation,measure,measurelabel' },
   { key: 'd', only: 'snapshot,tiff,tiffpixel,scan,i18n,thai,link,errorlog,batch,main' }

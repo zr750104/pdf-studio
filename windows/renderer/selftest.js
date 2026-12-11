@@ -575,6 +575,71 @@ async function measureLabelTests() {
   check(lb && tb && lb.width < tb.width * 1.6 && Math.abs(lb.height - 18) <= 2, `倍率 800% でも数値の下地は文字に合った大きさ (下地 ${Math.round(lb?.width)}×${Math.round(lb?.height)}、文字の幅 ${Math.round(tb?.width)})`);
 }
 
+/** 添付のボタン：変更がなければ元のファイル、変更があれば今の内容の同じ名前の一時ファイルを渡す。自分への drop は開かない */
+async function attachTests() {
+  const out = await api.selftest('outdir');
+  const bytes = await makeSample();
+  const name = 'attach-test.pdf'; // 画面の題名に出るので英字（日本語だと英語・タイ語で未翻訳に数えられる）
+  await api.writeFiles(out, [{ name, data: bytes }]);
+  const file = `${out}/${name}`;
+  await F.openHere(bytes, file, name);
+  await ready();
+  const a = await F.prepareAttach();
+  check(a && a.kind === 'original' && a.path.split(/[\\/]/).pop() === name && a.path !== file,
+    `添付：変更がなければ元のファイルの写しを同じ名前で渡す（元のファイルそのものは渡さない） (${a?.kind})`);
+  addObject(0, { type: 'rect', rect: [60, 560, 160, 80], color: '#e03131', width: 3, opacity: 1 });
+  await sleep(50);
+  const b = await F.prepareAttach();
+  const b2 = await F.prepareAttach();
+  // 一時ファイルの中身に注釈が入っている
+  let annots = -1;
+  if (b?.kind === 'copy') { const data = await window.api.attachTest(b.path); if (data) annots = (await PL.PDFDocument.load(data)).getPage(0).node.Annots()?.size() ?? 0; }
+  check(b && b.kind === 'copy' && b.path.split(/[\\/]/).pop() === name && b2?.path === b.path && annots >= 1,
+    `添付：変更があれば今の内容（注釈込み）を同じ名前の一時ファイルにして渡す（同じ時点なら作り直さない） (${b?.kind}, ${b?.path.split(/[\\/]/).pop()}, 注釈 ${annots})`);
+  addObject(0, { type: 'ellipse', rect: [250, 560, 120, 80], color: '#1971c2', width: 2, opacity: 1 });
+  await sleep(50);
+  const c = await F.prepareAttach();
+  const oldGone = await window.api.attachTest(b?.path).then(() => false, () => true);
+  check(c && c.kind === 'copy' && c.path !== b?.path && oldGone, `添付：さらに編集すると一時ファイルを作り直し、使わなかった前の写しは消す (前の写しが消えた ${oldGone})`);
+  // ボタンをドラッグすると、用意したファイルを渡す
+  document.querySelector('#tb-attach')?.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
+  await sleep(100);
+  const dragged = await window.api.attachTest();
+  const own = await window.api.attachIsOwn([c?.path]);
+  check(dragged?.path === c?.path && dragged?.icon === true && own === true && (await window.api.attachIsOwn([file])) === false,
+    `添付：ボタンをドラッグすると用意したファイルを渡し、自分のウィンドウに落としても開かない (${dragged?.how}, 自分 ${own})`);
+  // 本物に近いドロップ：エクスプローラーから落としたファイルは開き、添付のボタンから出したドラッグを自分に落としても開かない
+  {
+    const info = () => api.selftest('tabs');
+    const self = (await info()).self;
+    const r = document.getElementById('viewer').getBoundingClientRect();
+    const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+    const n0 = (await info()).tabs.length;
+    await api.writeFiles(out, [{ name: 'drop-test.pdf', data: bytes }]);
+    await api.selftest('tab', { do: 'real-drop', id: self, x, y, paths: [`${out}/drop-test.pdf`] });
+    let opened = false;
+    for (let k = 0; k < 50 && !opened; k++) { await sleep(100); opened = (await info()).tabs.some((x2) => x2.title === 'drop-test.pdf'); }
+    const s1 = await info();
+    for (const x2 of s1.tabs) if (x2.id !== self) await api.selftest('tab', { do: 'force-close', id: x2.id });
+    await api.selftest('tab', { do: 'activate', id: self });
+    await sleep(200);
+    // 自分が出したドラッグ（直前に attach-drag したファイル）を落とす
+    const d2 = await F.prepareAttach();
+    await window.api.attachDrag(d2.path);
+    const n1 = (await info()).tabs.length;
+    await api.selftest('tab', { do: 'real-drop', id: self, x, y, paths: [d2.path] });
+    await sleep(1500);
+    const n2 = (await info()).tabs.length;
+    check(opened && n2 === n1, `本物に近いドロップ：落としたファイルは開き、添付のドラッグを自分に落としても開かない (開いた ${opened}、タブ ${n0} → ${s1.tabs.length}、自分へ ${n1} → ${n2})`);
+  }
+  // Windows で使えない文字は直す
+  const d = await window.api.attachFile({ bytes: new Uint8Array([37, 80, 68, 70]), name: 'a/b:c?*<>|".pdf' });
+  check(d && d.path.split(/[\\/]/).pop() === 'a_b_c______.pdf', `添付：ファイル名の使えない文字を直す (${d?.path.split(/[\\/]/).pop()})`);
+  const long = await window.api.attachFile({ bytes: new Uint8Array([37, 80, 68, 70]), name: `${'あ'.repeat(150)}.pdf` });
+  const ln = long?.path.split(/[\\/]/).pop() || '';
+  check([...ln].length <= 100 && ln.endsWith('.pdf'), `添付：長いファイル名は 100 文字までにする (${[...ln].length} 文字)`);
+}
+
 /** スクリーンショット：解像度固定・画面の表示のまま・回転とトリミング・注釈（ハイライトは乗算）・フォームの入力値・大きな図面 */
 async function snapshotTests() {
   const savedPrefs = F.snapshotPrefs();
@@ -2503,7 +2568,7 @@ export async function run() {
       layout: layoutTests, sharp: sharpTests, tabs: tabTests, bgtab: bgTabTests, session: () => sessionTests(out),
       overlay: overlayTests, pageedit: pageEditTests, rotation: rotationTests, measure: measureTests, measurelabel: measureLabelTests,
       snapshot: snapshotTests, tiff: tiffTests, tiffpixel: tiffPixelTests, scan: scanFastTests, i18n: i18nTests, thai: thaiPdfTests,
-      link: linkTests, errorlog: errorLogTests, batch: batchTests
+      link: linkTests, errorlog: errorLogTests, batch: batchTests, attach: attachTests
     };
     const onlyParam = new URLSearchParams(location.search).get('only');
     const list = onlyParam ? onlyParam.split(',').map((x) => x.trim()).filter(Boolean) : [...Object.keys(GROUPS), 'main'];
