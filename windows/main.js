@@ -12,7 +12,7 @@ const defaultapp = require('./defaultapp');
 const T = i18n.t;
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true } }
 ]);
 
 const ROOT = __dirname;
@@ -26,7 +26,9 @@ const fromQueue = (k) => (SELFTEST && selftestQueue[k].length ? { hit: true, v: 
 // 自動テストは、ウィンドウを見えなくして裏で動かす（画面を占有せず、フォーカスも奪わない）。
 // 描画は止めない（見えないウィンドウの描画が間引かれると、表示を待つテストが進まなくなる）。
 // 様子を見たいときは PDFSTUDIO_TEST_VISIBLE=1 で起動する
-const TEST_HIDDEN = SELFTEST && process.env.PDFSTUDIO_TEST_VISIBLE !== '1';
+// PDFSTUDIO_BENCH=1（開発時だけ）：ふつうの起動を、同じように画面を前に出さずに動かす（開く速さを測るとき用。記録は書く）
+const BENCH = process.env.PDFSTUDIO_BENCH === '1' && !app.isPackaged;
+const TEST_HIDDEN = (SELFTEST && process.env.PDFSTUDIO_TEST_VISIBLE !== '1') || BENCH;
 if (TEST_HIDDEN) {
   for (const sw of ['disable-renderer-backgrounding', 'disable-backgrounding-occluded-windows', 'disable-background-timer-throttling']) app.commandLine.appendSwitch(sw);
   // ウィンドウを前に出さない（そのウィンドウで表示中のタブの画面へフォーカスだけ移す）
@@ -82,6 +84,7 @@ const docPrefs = () => ({
 });
 
 /** 新しいウィンドウ。initial を渡すとそのファイルのタブ、empty なら空のまま（タブを移すとき） */
+let shownLogged = false;
 function createWindow(initial = null, { empty = false } = {}) {
   const win = new BrowserWindow({
     width: 1400,
@@ -102,6 +105,8 @@ function createWindow(initial = null, { empty = false } = {}) {
   // ウィンドウが表示できるようになってからタブを作る。
   // それより前に作ったタブは、数十秒のあいだ画面が描かれないことがあった（Mac で確認）
   win.once('show', () => {
+    // 開くまでの内訳を実機で確かめるための記録（最初のウィンドウだけ）
+    if (!SELFTEST && !shownLogged) { shownLogged = true; updater.log('INFO', `window shown: uptime ${Math.round(process.uptime() * 1000)}ms`); }
     host.ready = true;
     for (const fn of host.pending.splice(0)) fn();
   });
@@ -114,8 +119,10 @@ function createWindow(initial = null, { empty = false } = {}) {
     // Mac では前に出さずに表示すると show の知らせが来ないことがあるので、表示できていれば代わりに知らせる
     setTimeout(() => { if (!host.ready && !win.isDestroyed() && win.isVisible()) win.emit('show'); }, 300);
   }
-  else win.once('ready-to-show', () => win.show());
-  // 表示されたら画面の位置を合わせ直す（表示前に作ったタブが描かれないままにならないように）
+  // タブバーの画面が描けるのを待たずに表示する（背景色は付けてあるので白くは光らない）。
+  // 待つと、文書の画面（別のプロセス）の準備がその後からになり、開くまでが長くなる（実機で ready から 2 秒近く）。
+  // 自動テストも、上のとおり待たずに表示してからタブを作っている
+  else win.show();
 
   win.on('focus', () => { if (lastHost !== host) { lastHost = host; buildMenu(); } });
   for (const ev of ['resize', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen', 'restore']) win.on(ev, () => layout(host));
@@ -238,6 +245,7 @@ function emulateFocusForTest(wc) {
   wc.on('did-finish-load', on);
 }
 
+let tabLoadLogged = false;
 function setupDocContents(tab) {
   const wc = tab.wc;
   emulateFocusForTest(wc);
@@ -279,6 +287,12 @@ function setupDocContents(tab) {
   wc.on('before-input-event', (e, input) => tabKeys(tab.host, e, input));
   // 読み込み直後に画面が描かれないままになることがあった（Mac で確認）ため、描き直しを促す
   wc.on('did-finish-load', () => { if (!wc.isDestroyed()) wc.invalidate(); });
+  // 開くまでの内訳を実機で確かめるための記録（最初のタブだけ）：文書の画面が読み込みを始めた・終えた時刻
+  if (!SELFTEST && !tabLoadLogged) {
+    tabLoadLogged = true;
+    wc.once('did-start-loading', () => updater.log('INFO', `tab load start: uptime ${Math.round(process.uptime() * 1000)}ms`));
+    wc.once('did-finish-load', () => updater.log('INFO', `tab loaded: uptime ${Math.round(process.uptime() * 1000)}ms`));
+  }
   wc.on('destroyed', () => { if (windows.get(tab.id) === tab) destroyTab(tab); });
   tab.id = wc.id;
 }

@@ -128,6 +128,9 @@ body:not(.has-doc) #sidebar { display: none; }
 #viewer {
   flex: 1;
   overflow: auto;
+  /* 縦のスクロールバーの分の幅を最初から空けておく。ページを並べてバーが出たとたんに幅が変わると、
+     「幅に合わせる」の倍率が少し変わって、開いた直後に全ページを描き直していた（ぼやけてから、遅れてくっきりする） */
+  scrollbar-gutter: stable;
   background: var(--viewer);
   position: relative;
 }

@@ -603,7 +603,11 @@ export async function readPermissions(bytes, password) {
 /** PDF のバイト列を開く。本アプリで作成した注釈は編集可能なオブジェクトとして取り出す */
 export async function openBytes(bytes, { path = null, name = '名称未設定.pdf', askPassword }) {
   const src = new Uint8Array(bytes);
+  // 開くまでの内訳（features.js logOpenTime が記録する）：lib の読み込み・書き出し・pdf.js の読み込み
+  const perf = { t: performance.now() };
+  const lap = (k) => { const n = performance.now(); perf[k] = Math.round(n - perf.t); perf.t = n; };
   const { lib, password } = await loadLib(src, askPassword);
+  lap('load');
   const perms = password != null ? await readPermissions(src, password) : null;
   const pageIds = [];
   const objects = {};
@@ -647,7 +651,13 @@ export async function openBytes(bytes, { path = null, name = '名称未設定.pd
   // 前回の測定で使った縮尺を引き継ぐ
   const lastMeasure = Object.values(objects).flat().reverse().find((o) => o.type === 'measure' && o.scale);
   state.measureScale = lastMeasure ? { ...lastMeasure.scale } : null;
-  await refreshFromLib();
+  lap('prep');
+  state.libFor = null;
+  state.bytes = await saveLib();
+  lap('save');
+  await reloadPdfJs();
+  lap('pdfjs');
+  state.openPerf = perf;
   setDirty(false);
   emit('doc-opened');
 }

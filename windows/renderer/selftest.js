@@ -1944,9 +1944,13 @@ async function overlayTests() {
   const self = (await info()).self;
   answer({});
   await F.compareOverlay({ files: [{ name: 'new-drawing.pdf', bytes: newBytes }] });
-  await sleep(800);
-  const tabs = (await info()).tabs;
-  const res = tabs.find((x) => x.id !== self && /old-drawing_/.test(x.title));
+  // 新しいタブの題名が付くまで待つ（同時に流すと 0.8 秒では足りないことがあった）
+  let tabs = [], res = null;
+  for (let k = 0; k < 20 && !res; k++) {
+    await sleep(200);
+    tabs = (await info()).tabs;
+    res = tabs.find((x) => x.id !== self && /old-drawing_/.test(x.title));
+  }
   check(res, `重ねて比較：結果を新しいタブに開く (${tabs.map((x) => x.title).join(' / ')})`);
   if (res) { await tab({ do: 'activate', id: res.id }); await sleep(1500); await tab({ do: 'shot-any', id: res.id, name: 'overlay-result' }); await tab({ do: 'activate', id: self }); }
   for (const x of tabs) if (x.id !== self) await tab({ do: 'force-close', id: x.id });
@@ -2550,6 +2554,47 @@ async function sharpTests() {
   check(sizes.every((s) => s.ok), `ページの絵の画素数が画面の枠と同じで、左上が画素の境目にある（にじまない） (${sizes.map((s) => s.txt).join(' / ')})`);
   check(pixel && pixel.mean < 1 && pixel.bad < 0.002, `画面に出ている画素がページの絵と同じ (${pixel ? `差の平均 ${pixel.mean.toFixed(2)}・違う画素 ${(pixel.bad * 100).toFixed(2)}%` : '比べられない'})`);
   zoomTo(view.scale, 'width');
+  await sleep(200);
+  await whenIdle();
+
+  // 「幅に合わせる」で開いた直後に、スクロールバーが出て倍率が変わり、全ページを描き直していないか（ぼやけてから遅れてくっきりする原因だった）
+  await openBytes(await makeSample(), { name: 'sharp2.pdf', askPassword: async () => null });
+  await ready();
+  const s0 = view.scale;
+  await sleep(600); // 幅が変わったときの合わせ直し（0.12 秒後）が来るなら、この間に来る
+  await whenIdle();
+  const st = renderStats();
+  check(view.scale === s0 && st.pdfjs + st.scan === st.canvases, `開いた直後に倍率が変わらず、各ページを 1 回だけ描く (倍率 ${s0.toFixed(4)} → ${view.scale.toFixed(4)}・描いた回数 ${st.pdfjs + st.scan}・ページの絵 ${st.canvases})`);
+
+  // 続けて倍率を変えたとき、途中の倍率の描画をやめて、最後の倍率の絵になる
+  zoomTo(1.11); zoomTo(1.27); zoomTo(1.43);
+  for (let k = 0; k < 200 && view.pages[0].canvasScale !== view.scale; k++) await sleep(20);
+  await whenIdle();
+  {
+    const p = view.pages[0], r = p.div.getBoundingClientRect();
+    check(view.scale === 1.43 && p.canvasScale === 1.43 && p.canvas.width === Math.round(r.width * dpr), `続けて倍率を変えても、最後の倍率の絵になる (倍率 ${view.scale}・絵の倍率 ${p.canvasScale}・幅 ${p.canvas.width} / ${Math.round(r.width * dpr)})`);
+  }
+
+  // 画素数の上限に当たる大きな拡大：倍率を変えても全体の絵は同じ画素数なので描き直さず、見えている部分の細かい絵だけを作り直す
+  const waitDetail = async () => {
+    for (let k = 0; k < 300; k++) {
+      const p = view.pages[currentPage()];
+      if (p.canvasScale === view.scale && p.detail?.dataset.scale === String(view.scale)) break;
+      await sleep(20);
+    }
+    await whenIdle();
+  };
+  zoomTo(12);
+  await waitDetail();
+  const pg = view.pages[currentPage()];
+  const base = pg.canvas, n0 = renderStats().pdfjs;
+  zoomTo(15);
+  await waitDetail();
+  check(pg.canvas === base && renderStats().pdfjs === n0 && pg.canvasScale === view.scale && pg.detail?.dataset.scale === String(view.scale),
+    `上限いっぱいの全体の絵は倍率を変えても描き直さず、細かい絵は今の倍率で作る (全体の絵 ${pg.canvas === base ? '同じ' : '描き直した'}・描いた回数 ${n0} → ${renderStats().pdfjs}・細かい絵の倍率 ${pg.detail?.dataset.scale} / ${view.scale})`);
+  zoomTo(view.scale, 'width');
+  await sleep(200);
+  await whenIdle();
 }
 
 // テストを始めたときの表示言語（途中で切り替えたあとは、これに戻す）

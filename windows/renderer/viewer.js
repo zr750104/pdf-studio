@@ -211,10 +211,7 @@ function applySizes() {
     // 選択枠のハンドルなど倍率に依存する部分も描き直す
     queueMicrotask(() => { for (const [i, p] of view.pages.entries()) if (p.mounted) drawOverlay(i); });
     clearTimeout(rerenderTimer);
-    rerenderTimer = setTimeout(() => {
-      runDetail();
-      for (const [i, p] of view.pages.entries()) if (p.mounted && p.canvasScale !== view.scale) enqueue(i);
-    }, 180);
+    rerenderTimer = setTimeout(rerenderForScale, 30);
     queueMicrotask(() => emit('zoom-changed', view.scale));
   }
   const s = view.scale;
@@ -287,7 +284,22 @@ function restoreAnchor(a) {
 
 let rerenderTimer = 0;
 
-export function zoomTo(scale, fit = null) {
+/** 倍率を変えたあとの描き直し：古い倍率で描いている途中のものはやめて、今の倍率で描く */
+function rerenderForScale() {
+  // 大きなページは、見えている部分の細かい画像を先に作る（ページ全体の画像より先に鮮明になる）
+  runDetail();
+  for (const [i, p] of view.pages.entries()) {
+    if (!p.mounted) continue;
+    // 前の倍率の描画が残っていると、それが終わるまで今の倍率の描画が進まない（続けて拡大すると、くっきりするまでが長くなる）。
+    // 元の倍率に戻したときも止める（止めないと、途中の倍率の絵にいったん差し替わる）
+    if (p.task && p.taskScale !== view.scale) p.task.cancel();
+    if (p.canvasScale === view.scale) continue;
+    enqueue(i);
+  }
+}
+
+/** wait：描き直すまで待つ時間。ホイールで続けて変えている間は少し待つ（途中の倍率をいちいち描かない） */
+export function zoomTo(scale, fit = null, wait = 30) {
   stopMomentum();
   if (!view.pages.length) return;
   const anchor = captureAnchor();
@@ -301,11 +313,7 @@ export function zoomTo(scale, fit = null) {
   // 選択枠のハンドルなど倍率に依存する部分だけ描き直す。画像は拡大縮小して見せておき、少し待ってから描き直す
   for (const [i, p] of view.pages.entries()) if (p.mounted) drawOverlay(i);
   clearTimeout(rerenderTimer);
-  rerenderTimer = setTimeout(() => {
-    // 大きなページは、見えている部分の細かい画像を先に作る（ページ全体の画像より先に鮮明になる）
-    runDetail();
-    for (const [i, p] of view.pages.entries()) if (p.mounted && p.canvasScale !== view.scale) enqueue(i);
-  }, 180);
+  rerenderTimer = setTimeout(rerenderForScale, wait);
   scheduleUpdate();
   emit('zoom-changed', view.scale);
 }
@@ -321,7 +329,7 @@ function onWheel(e) {
       wheelFrame = 0;
       const f = wheelFactor;
       wheelFactor = 1;
-      zoomTo(view.scale * f);
+      zoomTo(view.scale * f, null, 100);
     });
   }
 }
@@ -518,6 +526,14 @@ export async function scrollToRect(i, rect) {
 
 const queue = new Set();
 let active = 0;
+let activeVisible = 0; // pdf.js で描いている最中の、見えているページの数
+/** ページが画面に見えているか（上下の位置だけで見る） */
+function pageVisible(i) {
+  const d = view.pages[i]?.div;
+  if (!d) return false;
+  const top = viewerEl.scrollTop;
+  return d.offsetTop < top + viewerEl.clientHeight && d.offsetTop + d.offsetHeight > top;
+}
 
 /**
  * 描き終えたページ画像のキャッシュ。画面から離れたページの画像を、合計の大きさの上限まで残しておき、
@@ -581,11 +597,17 @@ function pump() {
       if (d < bestD) { bestD = d; best = i; }
     }
     if (best < 0) return;
+    const viaWorker = scanAvailable() && scanInfo(best);
     // pdf.js の描画は 2 つまで。スキャン画像のページはワーカーで描くので 4 つまで同時に
-    if (active >= MAX_ACTIVE_RENDERS && !(active < 4 && scanAvailable() && scanInfo(best))) return;
+    if (active >= MAX_ACTIVE_RENDERS && !(active < 4 && viaWorker)) return;
+    // pdf.js の描画は画面と同じスレッドで進むので、同時に描くと互いに遅くなる。
+    // 見えているページを描いている間は、見えていないページ（先読み）を始めない（見えているページを先にくっきりさせる）
+    if (!viaWorker && activeVisible > 0 && !pageVisible(best)) return;
     queue.delete(best);
     active++;
-    renderCanvas(best).finally(() => { active--; pump(); });
+    const vis = !viaWorker && pageVisible(best);
+    if (vis) activeVisible++;
+    renderCanvas(best).finally(() => { active--; if (vis) activeVisible--; pump(); });
   }
   if (!queue.size && !active) {
     emit('render-idle');
@@ -829,6 +851,15 @@ async function renderCanvas(i) {
   canvas.className = 'page-canvas';
   canvas.width = Math.max(1, Math.round(boxW * outScale));
   canvas.height = Math.max(1, Math.round(boxH * outScale));
+  // 画素数の上限に当たっているページ（大きな図面の拡大）は、倍率を変えても全体の画像の画素数が変わらない。
+  // 同じ絵を描き直すだけになるので、今の画像をそのまま使う（くっきり見せるのは、見えている部分の細かい画像の役目）
+  if (outScale < dpr && p.canvas && p.canvasScale && p.canvasCapped && Math.abs(p.canvas.width - canvas.width) <= 2 && Math.abs(p.canvas.height - canvas.height) <= 2) {
+    canvas.width = 0;
+    p.canvasScale = scale;
+    if (detailWanted(i)) scheduleDetail();
+    return;
+  }
+  canvas.dataset.capped = outScale < dpr ? '1' : '';
   // スキャン画像だけのページは、ワーカーで縮めた画像を描く（pdf.js より大幅に速い）。失敗したら pdf.js で描く
   const scan = scanAvailable() ? scanInfo(i) : null;
   if (scan) {
@@ -857,6 +888,7 @@ async function renderCanvas(i) {
     annotationMode: pdfjsLib.AnnotationMode.ENABLE
   });
   p.task = task;
+  p.taskScale = scale;
   const t0 = performance.now();
   try {
     await task.promise;
@@ -877,6 +909,7 @@ function placeCanvas(i, p, gen, canvas, scale) {
   if (p.canvas) { p.canvas.replaceWith(canvas); p.canvas.width = 0; } else p.div.prepend(canvas);
   p.canvas = canvas;
   p.canvasScale = scale;
+  p.canvasCapped = canvas.dataset.capped === '1';
   // 細かい画像（見えている部分）は全体の画像の上に重ねる
   if (p.detail) canvas.after(p.detail);
   if (detailWanted(i)) scheduleDetail();

@@ -40,6 +40,20 @@ Adobe Acrobat Pro の主要機能を備えた Windows 用 PDF エディタです
 
 新しい版の公開（開発者向け）: `package.json` の version を上げ、`release-notes.md` を書いてから `scripts/release.sh` を実行します（事前に `gh auth login`）。
 
+## 1.7.2 の変更点（開く速さ・くっきりするまでの速さ）
+
+実機（Windows、1 ページ 0.6MB）の記録では、起動から表示まで約 5.3 秒。内訳は ready まで 0.7 秒、文書の画面が読み込みを始めるまで約 1.8 秒、スクリプトの読み込み約 0.95 秒、開く処理 0.22 秒、描き終わりまで約 1.5 秒。
+
+- 開いた直後の二度描きをなくした（styles.css `#viewer { scrollbar-gutter: stable }`）：「幅に合わせる」の倍率を、縦のスクロールバーが出る前の幅で決めていた。ページを並べるとバーが出て幅が減り、0.12 秒後の合わせ直しで倍率が約 1.4% 変わって、全ページを描き直していた（引き伸ばした絵が出てから遅れてくっきりする）。バーの分の幅を最初から空ける
+- 倍率を変えたあとの描き直し（viewer.js rerenderForScale）：待ち時間を 180ms → 30ms（ホイールで続けて変える間は 100ms）。前の倍率で描いている途中の pdf.js の描画は cancel する（終わるまで今の倍率の描画が進まなかった）
+- 画素数の上限（16MP）に当たっている全体の画像は、倍率を変えても画素数が同じなので描き直さない（renderCanvas、p.canvasCapped）。くっきり見せるのは見えている部分の細かい画像（page-detail）
+- 見えているページを先に描く（pump、activeVisible）：pdf.js の描画は画面と同じスレッドなので、見えているページを描いている間は先読みのページを始めない
+- ウィンドウは ready-to-show を待たずに表示する（main.js createWindow）：タブ（文書の画面）は show のあとで作る決まりなので、待つと文書の画面のプロセスの準備が遅れる。自動テストは前から待たずに表示している
+- `app://` に `codeCache: true`：スクリプト（pdf.js・pdf-lib など約 1.4MB）のコンパイル結果を 2 回目から使う
+- 記録を足した（ファイル名なし）：`window shown:`・`tab load start:`・`tab loaded:`（uptime）、`open timing:` に内訳（load・prep・save・pdfjs）と boot（スクリプトが動き出すまで）
+- 開発用：`PDFSTUDIO_BENCH=1 electron . ファイル` で、ふつうの起動を画面を前に出さずに動かす（速さを測るとき用。自動テストと同じく裏での絞りを外しているので、測った値は目安）
+- 開くときの pdf-lib の書き出し（saveLib）はそのまま（保存と取り消しの土台。実機では開く処理全体で 0.22 秒）
+
 ## 1.7.1 の変更点
 
 - 1.6.2 で入れた setBackgroundThrottling の切り替え（裏のタブを描く間は false、描けたら true）をやめた。Windows で、描けた直後（endWarm の時刻）に表のタブの画面（ツールバーも含む WebContentsView 全体）が消え、タブの帯の下地の色（#151515）が見えた（renderer は落ちていない）。そのとき変わるのはこの切り替えだけなので、原因とみてやめた（Electron 38 の setBackgroundThrottling は、ウィンドウ全体の描画の絞りと、画面を隠してよいか（disable_hidden_）も切り替える）。実機での確認待ち。裏のタブは layout の warming（表のタブの真下に置いて見えている扱い）だけで描かせる。自動テストは全タブ false のまま流すため、この切り替えは試せていなかった

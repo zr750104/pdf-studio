@@ -82,7 +82,7 @@ function logOpenTime(kind, bytes, t0) {
     if (done) return;
     done = true;
     bus.removeEventListener('render-idle', onIdle);
-    window.api.logInfo(`open timing: ${kind} ${mb}MB ${pages}p opened ${opened}ms, first view ${Math.round(performance.now() - t0)}ms (${how}), since start ${Math.round(performance.now())}ms, ${hidden ? 'background' : 'front'} tab`);
+    window.api.logInfo(`open timing: ${kind} ${mb}MB ${pages}p opened ${opened}ms (load ${state.openPerf?.load} prep ${state.openPerf?.prep} save ${state.openPerf?.save} pdfjs ${state.openPerf?.pdfjs}), first view ${Math.round(performance.now() - t0)}ms (${how}), since start ${Math.round(performance.now())}ms (boot ${window.__bootMs}), ${hidden ? 'background' : 'front'} tab`);
     // 裏のタブの処理を絞らない期間を終える（main.js endWarm）
     window.api.docFirstView?.();
   };

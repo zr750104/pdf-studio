@@ -233,6 +233,8 @@ async function init() {
   try {
     // 裏で描く順番が来たら、描き終えてから知らせ直す（main.js startWarm）
     window.api.onWarmStart?.(() => whenIdle().then(() => { if (hasDoc() && !window.__restoringView) window.api.docFirstView?.(); }));
+    // 画面の部品（スクリプト）を読み込んで動き出すまでの時間（features.js logOpenTime が記録する）
+    window.__bootMs = Math.round(performance.now());
     const init = await window.api.getInitial();
     if (init?.error) toast(`開けませんでした: ${init.error}`, 5000);
     else if (init?.bytes) {
