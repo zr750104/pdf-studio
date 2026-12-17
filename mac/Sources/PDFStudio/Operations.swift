@@ -141,6 +141,11 @@ enum Operations {
     // MARK: 書き出し
 
     static func exportImages(_ doc: PDFDocument, to folder: URL, baseName: String, jpeg: Bool, dpi: CGFloat) throws -> Int {
+        // 測定の数値は画面に出さない設定なので、書き出す間だけ出す
+        try Measure.showingLabels(in: doc) { try exportImagesShown(doc, to: folder, baseName: baseName, jpeg: jpeg, dpi: dpi) }
+    }
+
+    private static func exportImagesShown(_ doc: PDFDocument, to folder: URL, baseName: String, jpeg: Bool, dpi: CGFloat) throws -> Int {
         var n = 0
         for i in 0..<doc.pageCount {
             guard let page = doc.page(at: i) else { continue }
@@ -261,6 +266,11 @@ enum Operations {
 
     /// 各ページを画像（JPEG）にした PDF。JPEG のデータはそのまま PDF に入る
     static func rasterize(_ doc: PDFDocument, dpi: CGFloat, quality: CGFloat) -> Data? {
+        // 測定の数値は画面に出さない設定なので、画像にする間だけ出す
+        Measure.showingLabels(in: doc) { rasterizeShown(doc, dpi: dpi, quality: quality) }
+    }
+
+    private static func rasterizeShown(_ doc: PDFDocument, dpi: CGFloat, quality: CGFloat) -> Data? {
         let out = NSMutableData()
         guard let consumer = CGDataConsumer(data: out as CFMutableData),
               let ctx = CGContext(consumer: consumer, mediaBox: nil, nil) else { return nil }

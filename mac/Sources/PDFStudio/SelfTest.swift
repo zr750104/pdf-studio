@@ -19,6 +19,13 @@ enum SelfTest {
         ErrorLog.isSelftest = true
         ErrorLog.overrideURL = outDir.appendingPathComponent("errors.log")
 
+        // 一部だけ：PDFSTUDIO_ONLY=snapshot
+        if let only = ProcessInfo.processInfo.environment["PDFSTUDIO_ONLY"], only == "snapshot" || only == "split" {
+            if only == "split" { splitTests(outDir: outDir) } else { snapshotTests(outDir: outDir) }
+            print(failures == 0 ? "\nすべてのテストに合格しました（出力: \(outDir.path)）" : "\n\(failures) 件失敗")
+            return
+        }
+
         // 1. テキストから PDF を作成
         let body = (1...3).map { "第\($0)章 PDF Studio のテスト\n" + String(repeating: "これは日本語の本文です。The quick brown fox jumps over the lazy dog. 機密番号 SECRET-\($0)23 を含みます。\n", count: 40) }.joined(separator: "\n")
         let attr = NSAttributedString(string: body, attributes: [.font: NSFont(name: "HiraginoSans-W3", size: 12)!])
@@ -186,9 +193,193 @@ enum SelfTest {
         gridTests(doc: doc, outDir: outDir)
         reviewFixTests(outDir: outDir)
         loadedDocTests(outDir: outDir)
+        snapshotTests(outDir: outDir)
 
         if !I18n.missing.isEmpty { print("未翻訳 \(I18n.missing.count) 件: \(I18n.missing.sorted().joined(separator: " / "))") }
         print(failures == 0 ? "\nすべてのテストに合格しました（出力: \(outDir.path)）" : "\n\(failures) 件失敗")
+    }
+
+    /// スクリーンショット・測定の数値の大きさ・最初の道具（2.2.0）
+    static func snapshotTests(outDir: URL) {
+        func gray(_ img: CGImage) -> [UInt8] {
+            let w = img.width, h = img.height
+            var px = [UInt8](repeating: 255, count: w * h)
+            px.withUnsafeMutableBytes { buf in
+                let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+                ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+            return px
+        }
+        func pdfPage(_ size: CGSize, _ draw: (CGContext) -> Void) -> PDFPage? {
+            var box = CGRect(origin: .zero, size: size)
+            let data = NSMutableData()
+            guard let consumer = CGDataConsumer(data: data as CFMutableData), let ctx = CGContext(consumer: consumer, mediaBox: &box, nil) else { return nil }
+            ctx.beginPage(mediaBox: &box); draw(ctx); ctx.endPage(); ctx.closePDF()
+            return PDFDocument(data: data as Data)?.page(at: 0)
+        }
+
+        // 最初の道具は手のひら
+        check(EditorPDFView(frame: NSRect(x: 0, y: 0, width: 100, height: 100)).tool == .hand, "最初の道具は手のひら")
+
+        // 測定の数値：保存する大きさは用紙に合わせる
+        let a4 = CGSize(width: 595.28, height: 841.89), a0 = CGSize(width: 2383.94, height: 3370.39)
+        guard let pa4 = pdfPage(a4, { _ in }), let pa0 = pdfPage(a0, { _ in }) else { check(false, "数値：ページの準備"); return }
+        let s4 = Measure.outputLabelSize(for: pa4), s0 = Measure.outputLabelSize(for: pa0)
+        check(abs(s4 - 10) < 0.01 && abs(s0 - 40) < 0.5, "保存・印刷の数値は用紙に合わせる (A4 \(String(format: "%.1f", s4))、A0 \(String(format: "%.1f", s0)) pt)")
+        let mdoc = PDFDocument()
+        mdoc.insert(pa0, at: 0)
+        let m = Measure.make(kind: "distance", points: [CGPoint(x: 300, y: 2000), CGPoint(x: 1300, y: 2000)], scale: .standard, color: .red, lineWidth: 1,
+                             labelSize: Measure.outputLabelSize(for: pa0))
+        pa0.addAnnotation(m.shape); pa0.addAnnotation(m.label)
+        check(!m.label.shouldDisplay && m.label.bounds.height > 40, "数値の注釈は画面に出さず、保存用の大きさで持つ (高さ \(Int(m.label.bounds.height)))")
+        // 隠した数値の描かれ方（PDFKit）：縮小画像（画像の書き出し・強力な最適化）には描かれ、表示（PDFView）には描かれない
+        func redIn(_ img: CGImage) -> Int {
+            let w = img.width, h = img.height
+            guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return -1 }
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            guard let px = ctx.data?.bindMemory(to: UInt8.self, capacity: w * h * 4) else { return -1 }
+            var n = 0
+            for i in 0..<(w * h) where px[i * 4] > 180 && px[i * 4 + 1] < 90 && px[i * 4 + 2] < 90 { n += 1 }
+            return n
+        }
+        // 線だけのページ（数値の注釈なし）と、隠した数値のあるページ（一度も表示していない）を、別々の文書で比べる
+        func probe(withLabel: Bool, shown: Bool = false) -> (thumb: Int, view: Int) {
+            guard let pg = pdfPage(a0, { _ in }) else { return (-1, -1) }
+            let dd = PDFDocument(); dd.insert(pg, at: 0)
+            let mm = Measure.make(kind: "distance", points: [CGPoint(x: 300, y: 2000), CGPoint(x: 1300, y: 2000)], scale: .standard, color: .red, lineWidth: 1, labelSize: 40)
+            pg.addAnnotation(mm.shape)
+            if withLabel { if shown { mm.label.shouldDisplay = true }; pg.addAnnotation(mm.label) }
+            let t = Render.pageAsDisplayed(pg, dpi: 36).cgImage(forProposedRect: nil, context: nil, hints: nil).map(redIn) ?? -1
+            let c = CGContext(data: nil, width: Int(a0.width / 2), height: Int(a0.height / 2), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            c.setFillColor(CGColor(gray: 1, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: c.width, height: c.height))
+            c.scaleBy(x: 0.5, y: 0.5)
+            let v = PDFView(frame: NSRect(x: 0, y: 0, width: 600, height: 800)); v.document = dd
+            v.draw(pg, to: c)
+            return (t, c.makeImage().map(redIn) ?? -1)
+        }
+        let noLabel = probe(withLabel: false), hiddenLabel = probe(withLabel: true)
+        let shownLabel = probe(withLabel: true, shown: true)
+        // 画像の書き出し・画像化（強力な最適化）では、隠した数値も入る（書き出す間だけ出す）
+        if let pg = pdfPage(a0, { _ in }) {
+            let dd = PDFDocument(); dd.insert(pg, at: 0)
+            let mm = Measure.make(kind: "distance", points: [CGPoint(x: 300, y: 2000), CGPoint(x: 1300, y: 2000)], scale: .standard, color: .red, lineWidth: 1, labelSize: 40)
+            pg.addAnnotation(mm.shape); pg.addAnnotation(mm.label)
+            let folder = outDir.appendingPathComponent("export-labels")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let n = (try? Operations.exportImages(dd, to: folder, baseName: "m", jpeg: false, dpi: 36)) ?? 0
+            let exported = NSImage(contentsOf: folder.appendingPathComponent("m_001.png"))?.cgImage(forProposedRect: nil, context: nil, hints: nil).map(redIn) ?? -1
+            let rastered = Operations.rasterize(dd, dpi: 36, quality: 0.9).flatMap(PDFDocument.init(data:))?.page(at: 0)
+                .map { Render.pageAsDisplayed($0, dpi: 36) }?.cgImage(forProposedRect: nil, context: nil, hints: nil).map(redIn) ?? -1
+            check(n == 1 && exported > 100 && rastered > 100 && !mm.label.shouldDisplay,
+                  "画像の書き出し・画像化（強力な最適化）にも測定の数値が入る (赤い画素 書き出し \(exported)、画像化 \(rastered)、画面用は隠したまま)")
+        }
+        check(hiddenLabel.view == noLabel.view && shownLabel.view > noLabel.view + 100, "隠した数値は、表示（PDFView）には描かれない (隠す \(hiddenLabel.view)、見せる \(shownLabel.view))")
+
+        // 画面：倍率に関係なく同じ見える大きさ
+        let ed = EditorPDFView(frame: NSRect(x: 0, y: 0, width: 800, height: 800))
+        ed.document = mdoc
+        ed.autoScales = false
+        var heights: [Int] = []
+        for z: CGFloat in [0.25, 1, 3] { ed.scaleFactor = z; heights.append(Int((ed.screenLabelRect(m.label).height * ed.scaleFactor).rounded())) }
+        check(heights.max()! - heights.min()! <= 1 && heights[0] >= 14 && heights[0] <= 20, "画面の数値は倍率を変えても同じ大きさ (高さ \(heights.map(String.init).joined(separator: ", ")) ポイント、倍率 0.25 / 1 / 3)")
+        // 保存すると数値は見える状態で入り、画面用の文書は隠したまま
+        if let data = Compositor.serialize(mdoc), let re = PDFDocument(data: data), let rl = re.page(at: 0)?.annotations.first(where: Measure.isLabel) {
+            check(rl.shouldDisplay && abs(rl.bounds.height - m.label.bounds.height) < 1 && !m.label.shouldDisplay,
+                  "保存した PDF では数値が見え、大きさも残る (高さ \(Int(rl.bounds.height))、画面用は隠したまま \(!m.label.shouldDisplay))")
+            // 読み込んだ測定を直すと、用紙に合わせた大きさで作り直す（PDFKit は読み込んだ大きさを 12 と読むため）
+            if let rs = re.page(at: 0)?.annotations.first(where: { Measure.data(of: $0) != nil }), let d = Measure.data(of: rs) {
+                Measure.apply(kind: d.kind, points: Measure.absolute(d, origin: rs.bounds.origin), scale: d.scale, shape: rs, label: rl)
+                check(abs((rl.font?.pointSize ?? 0) - s0) < 0.5, "読み込んだ測定を直すと、数値は用紙に合わせた大きさ (\(String(format: "%.1f", rl.font?.pointSize ?? 0)) pt)")
+                // 保存し直して読み直しても、数値の見た目（範囲の高さ）は用紙に合わせた大きさ
+                let h2 = Compositor.serialize(re).flatMap(PDFDocument.init(data:))?.page(at: 0)?.annotations.first(where: Measure.isLabel)?.bounds.height ?? 0
+                check(h2 > s0, "直した測定を保存し直しても、数値は用紙に合わせた大きさで残る (高さ \(Int(h2)))")
+            }
+        } else { check(false, "数値：保存して読み直す") }
+        // 文書を開くと、数値は画面に出さない設定になる
+        if let data = Compositor.serialize(mdoc), let re = PDFDocument(data: data) {
+            let sd = PDFStudioDocument()
+            sd.setInitialPDF(re)
+            check(re.page(at: 0)?.annotations.filter(Measure.isLabel).allSatisfy { !$0.shouldDisplay } == true, "開いた文書の数値は、画面には重ねて描く（注釈は隠す）")
+        }
+
+        // スクリーンショット：回転・トリミングしたページで、全体を描いて切り抜いた画像と一致する
+        guard let sp = pdfPage(CGSize(width: 500, height: 400), { ctx in
+            ctx.setFillColor(NSColor(red: 0, green: 0.6, blue: 0, alpha: 1).cgColor)
+            ctx.fill(CGRect(x: 60, y: 60, width: 200, height: 100))
+            ctx.setStrokeColor(NSColor.black.cgColor)
+            for k in 0..<12 { ctx.setLineWidth(CGFloat(1 + k % 3)); ctx.move(to: CGPoint(x: 30 + k * 35, y: 30)); ctx.addLine(to: CGPoint(x: 50 + k * 30, y: 370)); ctx.strokePath() }
+        }) else { check(false, "スクリーンショット：ページの準備"); return }
+        sp.setBounds(CGRect(x: 20, y: 20, width: 420, height: 340), for: .cropBox)
+        sp.rotation = 90
+        let sq = PDFAnnotation(bounds: CGRect(x: 150, y: 150, width: 140, height: 90), forType: .square, withProperties: nil)
+        sq.color = .red
+        let sb = PDFBorder(); sb.lineWidth = 5; sq.border = sb
+        sp.addAnnotation(sq)
+        let rect = CGRect(x: 40, y: 40, width: 360, height: 280)
+        let k: CGFloat = 150 / 72
+        if let shot = Snapshot.image(page: sp, rect: rect, dpi: 150, labelSize: 12) {
+            check(abs(CGFloat(shot.image.width) - 280 * k) <= 1 && abs(CGFloat(shot.image.height) - 360 * k) <= 1 && shot.dpi == 150,
+                  "スクリーンショット：解像度固定 150 dpi の大きさ (\(shot.image.width)×\(shot.image.height)、回転で縦横が入れ替わる)")
+            // 全体を同じ倍率で描いて、同じ範囲を切り抜く
+            let box = sp.bounds(for: .cropBox)
+            let fw = Int((box.height * k).rounded()), fh = Int((box.width * k).rounded())
+            let full = CGContext(data: nil, width: fw, height: fh, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            full.setFillColor(CGColor(gray: 1, alpha: 1)); full.fill(CGRect(x: 0, y: 0, width: fw, height: fh))
+            full.scaleBy(x: k, y: k); sp.draw(with: .cropBox, to: full)
+            let r = rect.applying(sp.transform(for: .cropBox)).standardized
+            // CGImage の切り抜きは上の行から数える
+            let crop = CGRect(x: (r.minX * k).rounded(), y: (CGFloat(fh) - r.maxY * k).rounded(), width: CGFloat(shot.image.width), height: CGFloat(shot.image.height))
+            if let ref = full.makeImage()?.cropping(to: crop) {
+                let a = gray(shot.image), b = gray(ref)
+                var diff = 0, bad = 0
+                for i in 0..<min(a.count, b.count) { let d = abs(Int(a[i]) - Int(b[i])); diff += d; if d > 100 { bad += 1 } }
+                let mean = Double(diff) / Double(a.count)
+                check(a.count == b.count && mean < 4 && Double(bad) / Double(a.count) < 0.01,
+                      "スクリーンショット：回転・トリミングしたページでも、全体を描いて切り抜いた画像と一致（注釈も写る） (平均差 \(String(format: "%.2f", mean))、大きな差 \(String(format: "%.2f", Double(bad) * 100 / Double(a.count)))%)")
+            } else { check(false, "スクリーンショット：比べる画像") }
+            // ペーストボードにコピーできる（自動テストでは名前付きのペーストボードを使い、ふだんのクリップボードに触れない）
+            let pb = NSPasteboard(name: NSPasteboard.Name("PDFStudio-selftest"))
+            let ok = Snapshot.copy(shot.image, to: pb)
+            let back = pb.data(forType: .png).flatMap(NSBitmapImageRep.init(data:))
+            check(ok && back?.pixelsWide == shot.image.width && back?.pixelsHigh == shot.image.height, "スクリーンショット：PNG でコピーされる (\(back?.pixelsWide ?? 0)×\(back?.pixelsHigh ?? 0))")
+            pb.releaseGlobally()
+        } else { check(false, "スクリーンショット：画像を作る") }
+        // 測定の数値は画面と同じ大きさで写る（隠した注釈の代わりに描く）
+        if let shot = Snapshot.image(page: pa0, rect: CGRect(x: 600, y: 1900, width: 400, height: 200), dpi: 72, labelSize: 30) {
+            let px = shot.image.dataProvider?.data.flatMap { CFDataGetBytePtr($0) }
+            var red = 0
+            if let px { let bpr = shot.image.bytesPerRow; for y in 0..<shot.image.height { for x in 0..<shot.image.width { let o = y * bpr + x * 4; if px[o] > 180 && px[o + 1] < 90 { red += 1 } } } }
+            check(red > 50, "スクリーンショット：測定の数値も写る (赤い画素 \(red))")
+        }
+        // ページの外まで囲んでも、ページの中に収める
+        if let shot = Snapshot.image(page: pa4, rect: CGRect(x: -100, y: -100, width: 300, height: 250), dpi: 72, labelSize: 12) {
+            check(shot.image.width == 200 && shot.image.height == 150, "スクリーンショット：ページの外はページの中に収める (\(shot.image.width)×\(shot.image.height))")
+        }
+        // 大きすぎるときは解像度を下げる（A0 全体の 600 dpi）。A4 全体の 600 dpi は下げない
+        if let big = Snapshot.image(page: pa0, rect: CGRect(origin: .zero, size: a0), dpi: 600, labelSize: 12),
+           let s4 = Snapshot.image(page: pa4, rect: CGRect(origin: .zero, size: a4), dpi: 600, labelSize: 12) {
+            check(big.reduced && big.dpi < 600 && CGFloat(big.image.width * big.image.height) <= Snapshot.maxPixels && !s4.reduced && s4.dpi == 600,
+                  "スクリーンショット：大きすぎるときだけ解像度を下げる (A0 \(big.dpi) dpi、A4 \(s4.dpi) dpi)")
+        }
+        // 大きなスキャン図面（2.8 億画素の白黒画像だけのページ）でも、範囲だけなら速く作れる
+        let W = 20000, H = 14000, row = W / 8
+        var raw = [UInt8](repeating: 0xff, count: row * H)
+        for y in stride(from: 0, to: H, by: 200) { for yy in y..<min(H, y + 4) { for x in 0..<row { raw[yy * row + x] = 0 } } }
+        let provider = CGDataProvider(data: Data(raw) as CFData)!
+        if let img = CGImage(width: W, height: H, bitsPerComponent: 1, bitsPerPixel: 1, bytesPerRow: row, space: CGColorSpaceCreateDeviceGray(),
+                             bitmapInfo: CGBitmapInfo(rawValue: 0), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+           let scan = pdfPage(CGSize(width: 2000, height: 1400), { $0.draw(img, in: CGRect(x: 0, y: 0, width: 2000, height: 1400)) }) {
+            var times: [String] = []
+            var dark = true
+            for dpi: CGFloat in [300, 600] {
+                let t0 = Date()
+                let shot = Snapshot.image(page: scan, rect: CGRect(x: 500, y: 500, width: 300, height: 200), dpi: dpi, labelSize: 12)
+                times.append("\(Int(dpi)) dpi \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+                if let shot { let g = gray(shot.image); if g.filter({ $0 < 100 }).count < 500 { dark = false } } else { dark = false }
+            }
+            check(dark, "スクリーンショット：大きなスキャン図面でも範囲を作れる (\(times.joined(separator: " / ")))")
+        }
     }
 
     /// 新しい版を探す（配布ページの一覧から Mac 版の zip を選ぶ。Windows 版のファイルは見ない）

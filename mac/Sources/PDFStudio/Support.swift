@@ -293,7 +293,20 @@ enum Render {
         var size = crop.size
         if page.rotation % 180 != 0 { size = NSSize(width: size.height, height: size.width) }
         let scale = dpi / 72
-        return page.thumbnail(of: NSSize(width: size.width * scale, height: size.height * scale), for: .cropBox)
+        // 縮小画像（thumbnail）は前に作った画像を使い回すことがあり、隠した注釈（測定の数値）が入るかが一定しないので、自分で描く。
+        // 測定の数値を入れたいときは、呼ぶ側で Measure.showingLabels に包む
+        let w = max(1, Int((size.width * scale).rounded())), h = max(1, Int((size.height * scale).rounded()))
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            return page.thumbnail(of: NSSize(width: size.width * scale, height: size.height * scale), for: .cropBox)
+        }
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.interpolationQuality = .high
+        ctx.scaleBy(x: CGFloat(w) / size.width, y: CGFloat(h) / size.height)
+        page.draw(with: .cropBox, to: ctx)
+        guard let img = ctx.makeImage() else { return NSImage() }
+        return NSImage(cgImage: img, size: NSSize(width: w, height: h))
     }
 
     /// 文字の見た目（グリフ形状）の中心を center に合わせて描く

@@ -1,7 +1,7 @@
 import AppKit
 
 enum Tool: String, CaseIterable {
-    case select, hand
+    case select, hand, snapshot
     case highlight, underline, strikeout
     case note, text, editText
     case ink, rect, ellipse, line, arrow
@@ -15,6 +15,7 @@ enum Tool: String, CaseIterable {
         switch self {
         case .select: return "選択"
         case .hand: return "スクロール（手のひら）"
+        case .snapshot: return "スクリーンショット"
         case .highlight: return "ハイライト"
         case .underline: return "下線"
         case .strikeout: return "取り消し線"
@@ -46,6 +47,7 @@ enum Tool: String, CaseIterable {
         switch self {
         case .select: return "cursorarrow"
         case .hand: return "hand.raised"
+        case .snapshot: return "camera"
         case .highlight: return "highlighter"
         case .underline: return "underline"
         case .strikeout: return "strikethrough"
@@ -75,7 +77,7 @@ enum Tool: String, CaseIterable {
 
     /// ツールバーでのグループ（区切り線の位置）
     static let groups: [[Tool]] = [
-        [.select, .hand],
+        [.select, .hand, .snapshot],
         [.highlight, .underline, .strikeout, .note, .text, .editText],
         [.ink, .rect, .ellipse, .line, .arrow],
         [.image, .signature, .stamp],
@@ -87,7 +89,7 @@ enum Tool: String, CaseIterable {
 
     var isDragTool: Bool {
         switch self {
-        case .text, .ink, .rect, .ellipse, .line, .arrow, .redact, .crop, .link, .formText, .formCheckbox, .formChoice, .measureDistance: return true
+        case .snapshot, .text, .ink, .rect, .ellipse, .line, .arrow, .redact, .crop, .link, .formText, .formCheckbox, .formChoice, .measureDistance: return true
         default: return false
         }
     }

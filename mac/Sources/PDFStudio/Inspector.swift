@@ -24,6 +24,10 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate {
     // 書式バーのまとまり（ツール・選択中の注釈に合わせて出し分ける）
     private var strokeGroup = NSStackView(), fillGroup = NSStackView(), textGroup = NSStackView(), highlightGroup = NSStackView()
     private var widthGroup = NSStackView(), opacityGroup = NSStackView(), fontGroup = NSStackView()
+    // スクリーンショット：解像度を固定するか、固定するときの解像度
+    private let snapGroup = NSStackView()
+    private let snapFixed = NSButton(checkboxWithTitle: "解像度を固定", target: nil, action: nil)
+    private let snapDPI = NSPopUpButton()
     static let barHeight: CGFloat = 34
 
     /// 書式バー（ツールバーの下の 1 行）：ツールの既定値と、選択中の注釈の見た目を変える
@@ -67,6 +71,16 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate {
         fontSize.delegate = self
         fontSize.controlSize = .small
         fontSize.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        snapFixed.target = self
+        snapFixed.action = #selector(snapshotPrefsChanged)
+        snapFixed.controlSize = .small
+        for d in Snapshot.dpis { snapDPI.addItem(withTitle: "\(d) dpi"); snapDPI.lastItem?.tag = d }
+        snapDPI.target = self
+        snapDPI.action = #selector(snapshotPrefsChanged)
+        snapDPI.controlSize = .small
+        let snapNote = NSTextField(labelWithString: "（固定しないときは画面の表示のまま）")
+        snapNote.font = NSFont.systemFont(ofSize: 11)
+        snapNote.textColor = .secondaryLabelColor
 
         func group(_ g: NSStackView, _ title: String, _ views: [NSView]) -> NSStackView {
             let l = NSTextField(labelWithString: title)
@@ -106,8 +120,12 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate {
          group(widthGroup, "線の太さ", [widthSlider, widthLabel]),
          group(opacityGroup, "不透明度", [opacitySlider]),
          group(fontGroup, "フォント", [fontPopup, fontSize, NSTextField(labelWithString: "pt")]),
+         group(snapGroup, "解像度", [snapFixed, snapDPI, snapNote]),
          selBox].forEach { stack.addArrangedSubview($0) }
         // 狭いときは後ろから隠す（選択中の注釈の操作は残す）
+        // スクリーンショットの解像度は、使うとき（スクリーンショットの道具）だけ出す。狭いときは最初に隠す
+        snapGroup.isHidden = true
+        stack.setVisibilityPriority(NSStackView.VisibilityPriority(rawValue: 250), for: snapGroup)
         for (k, g) in [fontGroup, opacityGroup, widthGroup, highlightGroup, textGroup, fillGroup].enumerated() {
             stack.setVisibilityPriority(NSStackView.VisibilityPriority(rawValue: 300 + Float(k) * 50), for: g)
         }
@@ -164,6 +182,21 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate {
         widthGroup.isHidden = !(kind == "Line" || kind == "Ink" || kind == "Square" || kind == "Circle" || kind == "measure")
         opacityGroup.isHidden = kind.isEmpty || kind == "Widget" || kind == "measure" || kind == "Link"
         fontGroup.isHidden = !(kind == "FreeText" || kind == "Widget")
+        snapGroup.isHidden = !(editor.selectedAnnotation == nil && editor.tool == .snapshot)
+        if !snapGroup.isHidden { showSnapshotPrefs() }
+    }
+
+    /// スクリーンショットの解像度の設定を表示に反映する（設定はアプリ全体で 1 つなので、ほかのウィンドウで変えた値も読む）
+    private func showSnapshotPrefs() {
+        let p = Snapshot.prefs
+        snapFixed.state = p.fixed ? .on : .off
+        snapDPI.selectItem(withTag: p.dpi)
+        snapDPI.isEnabled = p.fixed
+    }
+
+    @objc private func snapshotPrefsChanged() {
+        Snapshot.prefs = Snapshot.Prefs(fixed: snapFixed.state == .on, dpi: snapDPI.selectedTag() > 0 ? snapDPI.selectedTag() : 150)
+        showSnapshotPrefs()
     }
 
     func configure() {
@@ -187,6 +220,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate {
     private static let hints: [Tool: String] = [
         .select: "注釈をクリックで選択、ドラッグで移動、右下の□でサイズ変更。ダブルクリックで内容を編集。⌥+クリックでフォーム/リンクも選択。",
         .hand: "ドラッグで表示をスクロールします。",
+        .snapshot: "画像にしたい範囲をドラッグすると、注釈も含めてクリップボードにコピーします。解像度は右で固定できます。",
         .measureDistance: "2 点間をドラッグして距離を測ります（Shift で 45° 単位）。縮尺は「文書 > 測定の縮尺」で設定します。",
         .measurePerimeter: "クリックで頂点を追加し、ダブルクリックか Enter で確定します（Backspace で 1 つ戻る、Esc で中止）。",
         .measureArea: "クリックで頂点を追加し、ダブルクリックか Enter で囲んで面積を測ります（Backspace で 1 つ戻る、Esc で中止）。",

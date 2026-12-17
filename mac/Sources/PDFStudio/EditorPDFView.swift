@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 /// ツールに応じて注釈の作成・選択・移動・リサイズを行う PDFView
 final class EditorPDFView: PDFView {
 
-    var tool: Tool = .select {
+    var tool: Tool = .hand {   // 最初は手のひら（Windows 版と同じ）
         didSet {
             if tool != oldValue {
                 mode = .none
@@ -82,6 +82,8 @@ final class EditorPDFView: PDFView {
             nc.addObserver(self, selector: #selector(refreshOverlay), name: name, object: self)
         }
         nc.addObserver(self, selector: #selector(widgetHit(_:)), name: .PDFViewAnnotationHit, object: self)
+        // 測定の数値は重ねて描いているので、注釈が変わったら（取り消し・ほかの画面での変更も）描き直す
+        nc.addObserver(self, selector: #selector(refreshOverlay), name: .studioAnnotationsChanged, object: nil)
     }
 
     override func layout() {
@@ -207,13 +209,22 @@ final class EditorPDFView: PDFView {
 
     private func hitAnnotation(_ page: PDFPage, _ p: CGPoint, includeForms: Bool) -> PDFAnnotation? {
         for a in page.annotations.reversed() {
-            guard a.bounds.insetBy(dx: -3, dy: -3).contains(p) else { continue }
+            // 測定の数値は、画面に描いている大きさで判定する（文書の中の注釈は画面に出していない）
+            let r = Measure.isLabel(a) ? screenLabelRect(a) : a.bounds
+            guard r.insetBy(dx: -3, dy: -3).contains(p) else { continue }
             let t = a.type ?? ""
             if t == "Popup" { continue }
             if !includeForms && (t == "Widget" || t == "Link") { continue }
             return a
         }
         return nil
+    }
+
+    /// 測定の数値を画面に描いている範囲（ページの座標）。倍率が変わると大きさ（ページの単位）も変わる
+    func screenLabelRect(_ label: PDFAnnotation) -> CGRect {
+        let k = max(scaleFactor, 0.01)
+        let box = Measure.screenLabelBox(label, size: Measure.screenLabelSize / k)
+        return CGRect(x: label.bounds.midX - box.width / 2, y: label.bounds.midY - box.height / 2, width: box.width, height: box.height)
     }
 
     func handleRect(for a: PDFAnnotation) -> CGRect? {
@@ -260,6 +271,13 @@ final class EditorPDFView: PDFView {
                 super.mouseDown(with: event)
             }
         case .hand:
+            // リンクとフォームの入力欄の上は、手のひらのままでも押せる（PDFKit に任せる。開いた直後から使えるように）
+            // 滑っているのを止めるための押下では、リンクを開かない
+            if !wasGliding, page.annotations.contains(where: { ($0.type == "Link" || $0.type == "Widget") && $0.shouldDisplay && $0.bounds.contains(pp) }) {
+                mode = .passthrough
+                super.mouseDown(with: event)
+                return
+            }
             mode = .pan
             panLast = event.locationInWindow
             panSamples = [(event.timestamp, event.locationInWindow)]
@@ -457,7 +475,8 @@ final class EditorPDFView: PDFView {
     var measureScale: MeasureScale { studioDocument?.measureScale ?? .standard }
 
     private func addMeasure(kind: String, points: [CGPoint], on page: PDFPage) {
-        let m = Measure.make(kind: kind, points: points, scale: measureScale, color: settings.strokeColor, lineWidth: max(1, settings.lineWidth))
+        let m = Measure.make(kind: kind, points: points, scale: measureScale, color: settings.strokeColor, lineWidth: max(1, settings.lineWidth),
+                             labelSize: Measure.outputLabelSize(for: page))
         add(m.shape, to: page, name: "測定の追加")
         add(m.label, to: page, name: "測定の追加")
     }
@@ -508,7 +527,7 @@ final class EditorPDFView: PDFView {
             Measure.apply(kind: d.kind, points: from.0, scale: from.1, shape: shape, label: label)
             if let p = shape.page { v.annotationsChanged(on: p) }
             v.registerMeasureChange(shape, label, from: to, to: from, name: name)
-            v.overlay.needsDisplay = true
+            NotificationCenter.default.post(name: .studioAnnotationsChanged, object: v)
         }
     }
 
@@ -549,6 +568,7 @@ final class EditorPDFView: PDFView {
         }
         if changed > 0 {
             registerUndo("測定の縮尺") { v in v.undoMeasureScale(undoItems, docScale: previous, redoScale: scale) }
+            NotificationCenter.default.post(name: .studioAnnotationsChanged, object: self)
         }
         return changed
     }
@@ -562,6 +582,7 @@ final class EditorPDFView: PDFView {
             Measure.apply(kind: d.kind, points: pts, scale: sc, shape: s, label: l)
             if let p = s.page { annotationsChanged(on: p) }
         }
+        NotificationCenter.default.post(name: .studioAnnotationsChanged, object: self)
         let current = measureScale
         studioDocument?.measureScale = docScale
         registerUndo("測定の縮尺") { v in v.undoMeasureScale(redo, docScale: current, redoScale: docScale) }
@@ -793,6 +814,10 @@ final class EditorPDFView: PDFView {
         case .crop:
             guard !small else { return }
             cropPages(to: r, from: page)
+
+        case .snapshot:
+            guard !small else { return }
+            takeSnapshot(r, on: page)
 
         case .link:
             guard !small else { return }
@@ -1132,10 +1157,18 @@ final class EditorPDFView: PDFView {
         func toOverlay(_ r: CGRect, _ page: PDFPage) -> CGRect { v.convert(convert(r, from: page), from: self) }
         func toOverlay(_ p: CGPoint, _ page: PDFPage) -> CGPoint { v.convert(convert(p, from: page), from: self) }
 
+        // 測定の数値：倍率に関係なく同じ見える大きさで描く（文書の中の数値の注釈は画面に出さない）
+        for page in visiblePages {
+            Measure.hideLabels(on: page)
+            for a in page.annotations where Measure.isLabel(a) {
+                Measure.drawScreenLabel(a, center: toOverlay(CGPoint(x: a.bounds.midX, y: a.bounds.midY), page), size: Measure.screenLabelSize)
+            }
+        }
+
         if let sel = selectedAnnotation, let page = sel.page, document?.index(for: page) != NSNotFound {
             let accent = NSColor.controlAccentColor
             for m in groupMembers(of: sel) {
-                let r = toOverlay(m.bounds, page).insetBy(dx: -2, dy: -2)
+                let r = toOverlay(Measure.isLabel(m) ? screenLabelRect(m) : m.bounds, page).insetBy(dx: -2, dy: -2)
                 let path = NSBezierPath(rect: r)
                 path.lineWidth = 1
                 path.setLineDash([4, 3], count: 2, phase: 0)

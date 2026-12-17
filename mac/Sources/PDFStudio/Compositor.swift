@@ -140,6 +140,11 @@ enum Compositor {
 
     /// 保存用データを作る。画像スタンプはページ内容に焼き込み、その他の注釈は注釈のまま残す。
     static func serialize(_ doc: PDFDocument, options: [PDFDocumentWriteOption: Any] = [:]) -> Data? {
+        // 測定の数値は画面に出さない設定にしてあるので、保存の間だけ出す（隠したまま保存すると、ほかのアプリでも見えない）
+        Measure.showingLabels(in: doc) { serializeShown(doc, options: options) }
+    }
+
+    private static func serializeShown(_ doc: PDFDocument, options: [PDFDocumentWriteOption: Any]) -> Data? {
         // 画像・スタンプの注釈（ImageStamp）は、読み込んだ文書のページに付けたままだと保存で落ちる（PDFKit の制限）。
         // ページを複製した新しい文書で保存して、注釈のまま残す（あとで動かせる）。
         // 複製するとフォームの設定（/AcroForm）とページラベルは失われる。ページに焼き込む方法（以前の版）でも

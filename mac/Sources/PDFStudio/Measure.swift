@@ -34,6 +34,69 @@ enum Measure {
     static let key = PDFAnnotationKey(rawValue: "/PDFStudioMeasure")
     static let groupPrefix = "pdfstudio-measure:"
     static let labelSize: CGFloat = 10
+    /// 画面での数値の大きさ（ポイント）。拡大・縮小しても同じ見える大きさにする（Windows 版と同じ考え方）
+    static let screenLabelSize: CGFloat = 12
+
+    /// 保存・印刷する数値の大きさ：用紙（トリミング後の見えている大きさ）が大きいほど大きくする（面積の比の平方根）。
+    /// A4 以下は 10、A3 で約 14、A0 で約 40。ほかのアプリで全体を表示しても読めるように
+    static func outputLabelSize(for page: PDFPage?) -> CGFloat {
+        guard let b = page?.bounds(for: .cropBox) else { return labelSize }
+        return max(labelSize, labelSize * sqrt(abs(b.width * b.height) / (595.28 * 841.89)))
+    }
+
+    // MARK: 画面での数値
+    // 文書の中の数値（FreeText の注釈）は保存・印刷用の大きさで持ち、画面には出さない（shouldDisplay = false）。
+    // 画面には、倍率に関係なく同じ大きさの数値を上に重ねて描く（drawScreenLabels）。
+    // 保存・印刷・比較のときは showingLabels で一時的に出す（PDFKit の page.draw は隠した注釈を描かないため）
+
+    /// 測定の数値の注釈か
+    static func isLabel(_ a: PDFAnnotation) -> Bool { a.type == "FreeText" && group(of: a) != nil && data(of: a) == nil }
+
+    /// 文書の測定の数値を、画面に出さない
+    static func hideLabels(in doc: PDFDocument?) {
+        guard let doc else { return }
+        for i in 0..<doc.pageCount { hideLabels(on: doc.page(at: i)) }
+    }
+    static func hideLabels(on page: PDFPage?) {
+        for a in page?.annotations ?? [] where isLabel(a) && a.shouldDisplay { a.shouldDisplay = false }
+    }
+
+    /// 測定の数値を一時的に出して body を実行する（保存・印刷・比較用。終わったら画面に出さない状態に戻す）
+    static func showingLabels<T>(in doc: PDFDocument, _ body: () throws -> T) rethrows -> T {
+        var hidden: [PDFAnnotation] = []
+        for i in 0..<doc.pageCount {
+            for a in doc.page(at: i)?.annotations ?? [] where isLabel(a) && !a.shouldDisplay {
+                a.shouldDisplay = true
+                hidden.append(a)
+            }
+        }
+        defer { hidden.forEach { $0.shouldDisplay = false } }
+        return try body()
+    }
+
+    /// 画面に描く数値の文字の設定（size は描く先の 1 ポイントあたりの大きさで、画面なら screenLabelSize）
+    static func screenAttributes(_ label: PDFAnnotation, size: CGFloat) -> [NSAttributedString.Key: Any] {
+        [.font: NSFont.boldSystemFont(ofSize: size), .foregroundColor: label.fontColor ?? NSColor.systemRed]
+    }
+
+    /// 画面に描く数値の白い下地の大きさ（描く先の単位）
+    static func screenLabelBox(_ label: PDFAnnotation, size: CGFloat) -> CGSize {
+        let t = (label.contents ?? "") as NSString
+        let s = t.size(withAttributes: screenAttributes(label, size: size))
+        return CGSize(width: s.width + size * 0.7, height: s.height + size * 0.3)
+    }
+
+    /// 数値を描く。center は描く先での数値の中心、size は文字の大きさ（描く先の単位）。今の NSGraphicsContext に描く
+    static func drawScreenLabel(_ label: PDFAnnotation, center: CGPoint, size: CGFloat) {
+        let box = screenLabelBox(label, size: size)
+        let r = CGRect(x: center.x - box.width / 2, y: center.y - box.height / 2, width: box.width, height: box.height)
+        NSColor.white.withAlphaComponent(0.92).setFill()
+        NSBezierPath(rect: r).fill()
+        let t = (label.contents ?? "") as NSString
+        let attrs = screenAttributes(label, size: size)
+        let ts = t.size(withAttributes: attrs)
+        t.draw(at: CGPoint(x: center.x - ts.width / 2, y: center.y - ts.height / 2), withAttributes: attrs)
+    }
 
     // MARK: 計算
 
@@ -102,7 +165,8 @@ enum Measure {
     static func label(in members: [PDFAnnotation]) -> PDFAnnotation? { members.first { $0.type == "FreeText" && data(of: $0) == nil } }
 
     /// 新しい測定（図形とラベルの 2 つの注釈）。pts は PDF のページ座標
-    static func make(kind: String, points pts: [CGPoint], scale: MeasureScale, color: NSColor, lineWidth: CGFloat) -> (shape: PDFAnnotation, label: PDFAnnotation) {
+    /// labelSize は保存・印刷する数値の大きさ（outputLabelSize で用紙に合わせる）
+    static func make(kind: String, points pts: [CGPoint], scale: MeasureScale, color: NSColor, lineWidth: CGFloat, labelSize size: CGFloat = labelSize) -> (shape: PDFAnnotation, label: PDFAnnotation) {
         let group = groupPrefix + UUID().uuidString
         let subtype: PDFAnnotationSubtype = kind == "distance" ? .line : .ink
         let shape = PDFAnnotation(bounds: CGRect(x: 0, y: 0, width: 1, height: 1), forType: subtype, withProperties: nil)
@@ -113,19 +177,21 @@ enum Measure {
         shape.border = b
         let label = PDFAnnotation(bounds: CGRect(x: 0, y: 0, width: 1, height: 1), forType: .freeText, withProperties: nil)
         label.userName = group
-        label.font = NSFont.boldSystemFont(ofSize: labelSize)
+        label.font = NSFont.boldSystemFont(ofSize: size)
         label.fontColor = color
+        label.shouldDisplay = false   // 画面には重ねて描く（drawScreenLabel）
         label.color = NSColor.white.withAlphaComponent(0.85)
         label.alignment = .center
         let lb = PDFBorder()
         lb.lineWidth = 0
         label.border = lb
-        apply(kind: kind, points: pts, scale: scale, shape: shape, label: label)
+        apply(kind: kind, points: pts, scale: scale, shape: shape, label: label, labelSize: size)
         return (shape, label)
     }
 
     /// 頂点・縮尺から、図形とラベルを作り直す（その場で書き換える）
-    static func apply(kind: String, points pts: [CGPoint], scale: MeasureScale, shape: PDFAnnotation, label: PDFAnnotation) {
+    /// labelSize：数値の大きさ。省くと、ページに付いていればその用紙に合わせ（outputLabelSize）、なければ今の大きさ
+    static func apply(kind: String, points pts: [CGPoint], scale: MeasureScale, shape: PDFAnnotation, label: PDFAnnotation, labelSize given: CGFloat? = nil) {
         guard let first = pts.first else { return }
         let lw = max(1, shape.border?.lineWidth ?? 1)
         let pad = max(lw * 4, 8)
@@ -157,7 +223,10 @@ enum Measure {
         let v = value(kind: kind, points: pts, scale: scale)
         shape.contents = v.text
         // ラベル
-        let font = NSFont.boldSystemFont(ofSize: labelSize)
+        // 文字の大きさ：ページに付いていれば用紙に合わせて決め直す（読み込んだ注釈は PDFKit が大きさを 12 と読むため、今の値は使わない）
+        let fsz = given ?? (label.page ?? shape.page).map { outputLabelSize(for: $0) } ?? label.font?.pointSize ?? labelSize
+        let font = NSFont.boldSystemFont(ofSize: fsz)
+        label.font = font
         let size = (v.text as NSString).size(withAttributes: [.font: font])
         let c = labelCenter(kind: kind, points: pts)
         label.contents = v.text

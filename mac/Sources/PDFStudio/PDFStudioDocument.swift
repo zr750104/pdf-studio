@@ -4,7 +4,8 @@ import UniformTypeIdentifiers
 
 @objc(PDFStudioDocument)
 final class PDFStudioDocument: NSDocument {
-    private(set) var pdf = PDFDocument()
+    /// 文書が変わったら、測定の数値を画面に出さない（画面には倍率に関係ない大きさで重ねて描く。Measure.drawScreenLabel）
+    private(set) var pdf = PDFDocument() { didSet { Measure.hideLabels(in: pdf) } }
     /// 保存時のオプション（パスワード保護など）
     var writeOptions: [PDFDocumentWriteOption: Any] = [:]
     /// 測定の縮尺（開いた文書に測定があれば、その縮尺）
@@ -65,10 +66,19 @@ final class PDFStudioDocument: NSDocument {
         return data
     }
 
+    /// 印刷中の写し（印刷が終わるまで持っておく）
+    private var printCopy: PDFDocument?
+
     override func printOperation(withSettings printSettings: [NSPrintInfo.AttributeKey: Any]) throws -> NSPrintOperation {
         let info = printInfo.copy() as! NSPrintInfo
         info.dictionary().addEntries(from: printSettings)
-        guard let op = pdf.printOperation(for: info, scalingMode: .pageScaleToFit, autoRotate: true) else {
+        // 測定の数値は画面に出さない設定（隠した注釈は印刷されない）なので、数値を出した写しを印刷する
+        // 写しを作れなければ、数値の抜けた印刷にしないよう止める
+        guard let source = Compositor.serialize(pdf).flatMap(PDFDocument.init(data:)) else {
+            throw StudioError.message("印刷を準備できませんでした。")
+        }
+        printCopy = source
+        guard let op = source.printOperation(for: info, scalingMode: .pageScaleToFit, autoRotate: true) else {
             throw StudioError.message("印刷を準備できませんでした。")
         }
         return op
@@ -80,6 +90,8 @@ final class PDFStudioDocument: NSDocument {
     func performStructuralChange(_ name: String, _ body: (PDFDocument) throws -> Void) rethrows {
         let snapshot = Compositor.serialize(pdf)
         try body(pdf)
+        // ほかのファイルから差し込んだページの測定の数値も、画面には出さない（重ねて描く）
+        Measure.hideLabels(in: pdf)
         if let snapshot {
             undoManager?.registerUndo(withTarget: self) { $0.restore(snapshot, name: name) }
             undoManager?.setActionName(L(name))

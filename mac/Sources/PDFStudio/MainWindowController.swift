@@ -43,8 +43,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if on {
             if !keepSidebar { sidebarItem.isCollapsed = true }
             centerItem.minimumThickness = 200
+            // 本文の「今の幅を保つ」を、並べた画面の幅をそろえる力（250）より弱くする。
+            // 同じ強さだと本文の幅が勝ち、サイドバーの広い画面（英語・タイ語）が広がって、幅がそろわない
+            centerItem.holdingPriority = NSLayoutConstraint.Priority(240)
         } else {
             centerItem.minimumThickness = 400
+            centerItem.holdingPriority = .defaultLow
         }
     }
 
@@ -871,7 +875,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         guard let url = Dialog.openFiles(types: [.pdf, .tiff], multiple: false, title: "重ねて比較する（新しい版の）ファイルを選んでください").first else { return }
         // 表示中の文書には裏から触らない（写しを作って裏で描く）
-        guard let oldData = studio.pdf.dataRepresentation() else { return }
+        // 測定の数値も比べられるよう、数値を出した状態で写す（Compositor.serialize と同じく）
+        guard let oldData = Measure.showingLabels(in: studio.pdf, { studio.pdf.dataRepresentation() }) else { return }
         let base = (studio.displayName as NSString?)?.deletingPathExtension ?? L("文書")
         let progress = ProgressSheet(title: L("重ねて比較しています"), total: 1)
         if let w = hostWindow ?? window { progress.begin(on: w) }
