@@ -40,6 +40,11 @@ Adobe Acrobat Pro の主要機能を備えた Windows 用 PDF エディタです
 
 新しい版の公開（開発者向け）: `package.json` の version を上げ、`release-notes.md` を書いてから `scripts/release.sh` を実行します（事前に `gh auth login`）。
 
+## 1.7.3 の変更点（アイコン）
+
+- アプリのアイコンを新しくした（濃い紺の地に、光る線で描いた紙）。Mac 版と同じ絵
+- 作り方：`swift ../mac/make_icon.swift --win フォルダ` で 16〜512 画素の PNG を作り、512 を `assets/icon.png` に置き、`node scripts/make-ico.js フォルダ` で `assets/icon.ico` を作る。32 画素以下は線を太くし、文字の行を 2 本にしている
+
 ## 1.7.2 の変更点（開く速さ・くっきりするまでの速さ）
 
 実機（Windows、1 ページ 0.6MB）の記録では、起動から表示まで約 5.3 秒。内訳は ready まで 0.7 秒、文書の画面が読み込みを始めるまで約 1.8 秒、スクリプトの読み込み約 0.95 秒、開く処理 0.22 秒、描き終わりまで約 1.5 秒。
