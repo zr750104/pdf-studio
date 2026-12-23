@@ -2,7 +2,7 @@
 import { state, bus, hasDoc, pageText, pdfjsLib, addObjects, can, canRotate, measureValue, readOutline, editOutline } from './doc.js';
 import { view, TOOLS, TOOL_GROUPS, setTool, select, selectedObject, scrollToPage, scrollToRect, zoomTo,
   updateObject, removeObject, editObjectContents, drawOverlay, textBoxHeight, subRange, measureWidth,
-  rotateSelected, selectedDisplayAngle, setSelectedDisplayAngle, whenIdle, pageImage, currentPage } from './viewer.js';
+  rotateSelected, selectedDisplayAngle, setSelectedDisplayAngle, whenIdle, pageImage, currentPage, setFormatBarOpen } from './viewer.js';
 import { overflowBar, relayoutBars, panelResizer, layoutSetting, saveLayout } from './layout.js';
 import { $, $$, el, toast, promptText, confirmBox } from './util.js';
 import { ICONS } from './icons.js';
@@ -59,6 +59,7 @@ export function initToolbar(run) {
   });
   // 右端（ページ移動・倍率）は常に表示し、入りきらないツールは「»」メニューにまとめる
   const right = el('div', { class: 'tb-right' },
+    el('span', { class: 'fb-restricted', title: 'この文書は作成者により編集が制限されています。許可されていない操作は使えません。' }, '編集制限あり'),
     btn('chevron-up', '前のページ', 'prev-page'), pageInput, el('span', { id: 'page-count' }, '/ 0'), btn('chevron-down', '次のページ', 'next-page'), sep(),
     btn('zoom-out', '縮小 (Ctrl+-)', 'zoom-out'), zoomSel, btn('zoom-in', '拡大 (Ctrl+=)', 'zoom-in'));
   bar.append(right);
@@ -85,6 +86,7 @@ export function updateToolAvailability() {
     b.disabled = !!perm && !can(perm);
   });
   document.body.classList.toggle('restricted', !!state.perms);
+  relayoutBars(); // 「編集制限あり」の分だけツールバーの幅が変わる
 }
 
 export function updateZoomSelect() {
@@ -751,7 +753,6 @@ export function initInspector() {
   // 選択中の注釈の操作は、狭い幅で「»」に隠れにくいよう書式より前に置く
   $('#formatbar').prepend(
     el('div', { class: 'fb-title', id: 'fb-title' }),
-    el('span', { class: 'fb-restricted', title: 'この文書は作成者により編集が制限されています。許可されていない操作は使えません。' }, '編集制限あり'),
     group('meas', measure),
     group('rot', el('span', { class: 'fb-label' }, '回転'),
       el('button', { class: 'small fb-rot', title: '左に 90° 回転', onclick: () => can('annotate') && rotateSelected(-90) }, icon('rotate-ccw'), '90°'),
@@ -812,7 +813,8 @@ export function initInspector() {
     title.textContent = sel ? `${kindName(sel.obj)}（${sel.page + 1} ページ）` : t.label;
     title.title = sel ? '' : t.hint;
     for (const n of $('#formatbar').querySelectorAll('[data-kinds]')) n.style.display = kinds.has(n.dataset.kinds) ? '' : 'none';
-    $('#formatbar').classList.toggle('empty', !kinds.size);
+    $('#formatbar').classList.toggle('fb-none', !kinds.size);
+    setFormatBarOpen(kinds.size > 0);
     if (sel) {
       const o = sel.obj;
       if (o.type === 'measure') {

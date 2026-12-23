@@ -2438,6 +2438,48 @@ async function layoutTests() {
   await sleep(100);
   const cap = view.pages[0].overlay.querySelector('.capture');
   check(view.tool === 'hand' && getComputedStyle(cap).cursor === 'grab', `既定のツールは手のひら（Esc で戻る、カーソル: ${getComputedStyle(cap).cursor}）`);
+  // 変える項目が無いときは書式バーを出さず、ツールバーのすぐ下からページの表示にする
+  {
+    const bar = document.getElementById('formatbar'), vw = document.getElementById('viewer');
+    const gap = () => Math.abs(vw.getBoundingClientRect().top - document.getElementById('toolbar').getBoundingClientRect().bottom);
+    const pageTop = () => view.pages[0].div.getBoundingClientRect().top;
+    check(getComputedStyle(bar).display === 'none' && gap() < 1, `手のひらでは書式バーを出さない（ツールバーとの間 ${gap()}px）`);
+    vw.scrollTop = 0;
+    await sleep(100);
+    const y0 = pageTop(), h0 = vw.clientHeight;
+    setTool('rect');
+    await sleep(200);
+    const b = bar.getBoundingClientRect(), v = vw.getBoundingClientRect();
+    check(b.height > 30 && Math.abs(b.top - v.top) < 1 && Math.abs(b.left - v.left) < 1 && Math.abs(b.right - (v.left + vw.clientWidth)) < 1,
+      `書式バーは表示域の上に重なる (${[b.left, b.top, b.right, b.height].map(Math.round)})`);
+    check(Math.abs(pageTop() - y0) < 1 && vw.clientHeight === h0, `書式バーが出てもページは動かない (${y0} → ${pageTop()})`);
+    await shot('22_formatbar_overlay');
+    vw.scrollTop = 0;
+    await sleep(100);
+    check(pageTop() >= b.bottom, '書式バーが出ていても先頭のページの上端までスクロールできる');
+    setTool('hand');
+    await sleep(200);
+    check(getComputedStyle(bar).display === 'none' && Math.abs(pageTop() - y0) < 1, '手のひらに戻すと書式バーが消える');
+    await shot('23_formatbar_none');
+    // 中身が表示域より短いとき（スクロールの余地が無いとき）も、出し入れでページが動かない
+    const s0 = view.scale, f0 = view.fit;
+    zoomTo(0.2);
+    await sleep(400);
+    const y1 = pageTop(), short = document.getElementById('pages').scrollHeight <= vw.clientHeight + 1;
+    setTool('rect');
+    await sleep(200);
+    const y2 = pageTop();
+    // 書式バーの上でホイールを回しても、ページが動く
+    vw.scrollTop = 0;
+    bar.dispatchEvent(new WheelEvent('wheel', { deltaY: 20, bubbles: true, cancelable: true }));
+    const wheel = vw.scrollTop;
+    setTool('hand');
+    await sleep(200);
+    check(short && Math.abs(y2 - y1) < 1, `短い文書でも書式バーの出し入れでページが動かない (短い: ${short}, ${y1} → ${y2})`);
+    check(Math.abs(wheel - 20) < 1.5, `書式バーの上のホイールでページが動く (${wheel})`);
+    zoomTo(s0, f0);
+    await sleep(400);
+  }
   // 右側のパネルは無く、選択中の注釈の操作は書式バーにある
   check(!document.getElementById('inspector') && !document.querySelector('.resizer-right'), '右側のパネルが無い');
   placeImage(0, [300, 500], textStamp('承認', '#d6191f', true), 120, 'スタンプ');

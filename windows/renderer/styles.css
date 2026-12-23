@@ -133,6 +133,7 @@ body:not(.has-doc) #sidebar { display: none; }
   scrollbar-gutter: stable;
   background: var(--viewer);
   position: relative;
+  anchor-name: --viewer; /* 書式バーを重ねる位置の目印 */
 }
 #pages {
   display: flex;
@@ -372,12 +373,18 @@ body.restricted .fb-restricted { display: inline-block; }
 /* 英語表示ではタブの文字が長いので詰める */
 html:not([lang="ja"]) .tabs button { flex: 1 1 auto; font-size: 12px; padding: 8px 4px; white-space: nowrap; }
 
-/* ---------------------------------------------------------------- 書式バー（ツールバーの下） */
+/* ---------------------------------------------------------------- 書式バー（変える項目があるときだけ、ページの上に重ねて出す） */
+:root { --fb-height: 36px; }
 #formatbar {
+  position: absolute;
+  top: anchor(--viewer top);
+  left: anchor(--viewer left);
+  right: calc(anchor(--viewer right) + var(--viewer-scrollbar, 0px)); /* 縦のスクロールバーは隠さない */
+  z-index: 20;
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 36px;
+  height: var(--fb-height);
   padding: 3px 12px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
@@ -386,7 +393,11 @@ html:not([lang="ja"]) .tabs button { flex: 1 1 auto; font-size: 12px; padding: 8
   scrollbar-width: none;
   white-space: nowrap;
 }
-body:not(.has-doc) #formatbar { display: none; }
+body:not(.has-doc) #formatbar, #formatbar.fb-none { display: none; }
+/* 出ている間は、先頭のページの上端もスクロールで見られるように余白を足す（表示位置は viewer.js の setFormatBarOpen が保つ） */
+/* min-height：中身が短い文書でも、余白の分だけスクロールできるようにする（できないとページが下へずれる） */
+body.fb-open #pages { padding-top: calc(16px + var(--fb-height)); min-height: calc(100% + var(--fb-height)); align-content: start; }
+body.fb-open #viewer { scroll-padding-top: var(--fb-height); }
 .fb-title { font-weight: 600; min-width: 84px; color: var(--accent); }
 .fb-item { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .fb-label { color: var(--muted); }
@@ -394,7 +405,6 @@ body:not(.has-doc) #formatbar { display: none; }
 .fb-item input[type=color] { width: 34px; height: 24px; padding: 0 2px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); }
 .fb-item input[type=number] { width: 56px; }
 .fb-item .val { min-width: 22px; color: var(--muted); }
-#formatbar.empty::after { content: ''; }
 
 /* 一括処理 */
 .batch { max-height: 62vh; overflow-y: auto; padding-right: 6px; scrollbar-color: var(--border) transparent; }

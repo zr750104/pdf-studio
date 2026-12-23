@@ -88,6 +88,12 @@ export function initViewer() {
   viewerEl.addEventListener('scroll', scheduleDetail, { passive: true });
   viewerEl.addEventListener('scroll', onScrollMeasure, { passive: true });
   viewerEl.addEventListener('wheel', onWheel, { passive: false });
+  // 書式バーはページの上に重なっているので、その上のホイールもページに効かせる
+  $('#formatbar').addEventListener('wheel', (e) => {
+    stopMomentum();
+    if (e.ctrlKey || e.metaKey) onWheel(e);
+    else viewerEl.scrollBy(e.deltaX, e.deltaY);
+  }, { passive: false });
   // 慣性で滑っている途中は、ホイール・クリック・キー操作で止める
   viewerEl.addEventListener('wheel', stopMomentum, { passive: true });
   // どこを押しても止める（サムネイル・ツールバーも）。ページの上で止めたときは、そのクリックでリンクを開かない
@@ -267,7 +273,7 @@ function captureAnchor() {
   if (!d) return null;
   return {
     i,
-    y: (viewerEl.scrollTop - d.offsetTop) / Math.max(1, d.offsetHeight),
+    y: (viewerEl.scrollTop + barInset - d.offsetTop) / Math.max(1, d.offsetHeight),
     x: (viewerEl.scrollLeft + viewerEl.clientWidth / 2) / Math.max(1, viewerEl.scrollWidth)
   };
 }
@@ -276,7 +282,7 @@ function restoreAnchor(a) {
   if (!a) return;
   const d = view.pages[a.i]?.div;
   if (!d) return;
-  viewerEl.scrollTop = d.offsetTop + a.y * d.offsetHeight;
+  viewerEl.scrollTop = d.offsetTop + a.y * d.offsetHeight - barInset;
   viewerEl.scrollLeft = a.x * viewerEl.scrollWidth - viewerEl.clientWidth / 2;
 }
 
@@ -495,6 +501,24 @@ function snapPages() {
   }
 }
 
+/** 書式バーがページの上に重なっている高さ（出ていないときは 0） */
+let barInset = 0;
+
+/** 書式バーの出し入れ。ページの上の余白が変わる分だけスクロールして、見えているページを動かさない */
+export function setFormatBarOpen(open) {
+  if (document.body.classList.contains('fb-open') === open) return;
+  const pagesEl = document.getElementById('pages');
+  const pad = () => parseFloat(getComputedStyle(pagesEl).paddingTop) || 0;
+  document.documentElement.style.setProperty('--viewer-scrollbar', `${viewerEl.offsetWidth - viewerEl.clientWidth}px`);
+  const top = viewerEl.scrollTop, before = pad();
+  document.body.classList.toggle('fb-open', open);
+  const diff = pad() - before;
+  barInset = open ? diff : 0;
+  viewerEl.scrollTop = top + diff;
+  // 画面を動かしている途中なら、つかんだ時の位置も合わせる
+  if (drag?.kind === 'pan') drag.st += viewerEl.scrollTop - top;
+}
+
 export function scrollToPage(i, smooth = true) {
   stopMomentum();
   const p = view.pages[i];
@@ -502,7 +526,7 @@ export function scrollToPage(i, smooth = true) {
   pinnedPage = i;
   // 横方向はそのページが中央に来るように
   const left = Math.max(0, p.div.offsetLeft + p.div.offsetWidth / 2 - viewerEl.clientWidth / 2);
-  viewerEl.scrollTo({ top: p.div.offsetTop - 12, left, behavior: smooth ? 'smooth' : 'auto' });
+  viewerEl.scrollTo({ top: p.div.offsetTop - 12 - barInset, left, behavior: smooth ? 'smooth' : 'auto' });
   scheduleUpdate();
 }
 
@@ -1377,7 +1401,7 @@ async function onPointerDown(i, ev) {
     if (view.selected !== labelOf) select(labelOf);
     const g = beginGesture(labelOf);
     const o = g?.obj;
-    if (o) startDrag(ev, { kind: 'label', page: i, gesture: g, start: pt, orig: Array.isArray(o.labelOffset) ? [...o.labelOffset] : [0, 0], changed: false });
+    if (o) startDrag(ev, { kind: 'label', page: i, gesture: g, start: pdfPoint(i, ev), orig: Array.isArray(o.labelOffset) ? [...o.labelOffset] : [0, 0], changed: false });
     return;
   }
 
